@@ -46,6 +46,8 @@ struct ContentView: View {
     /// A plan read off the clipboard, waiting for the user to approve it.
     @State private var pendingPlan: ResolvedPlan?
     @State private var planError: String?
+    /// A "last time" completion from a row's menu, waiting on its questions.
+    @State private var pendingCompletion: PendingCompletion?
 
     private var overdueReminders: [ReminderItem] {
         service.reminders.filter(\.isOverdue)
@@ -392,6 +394,16 @@ struct ContentView: View {
         }
     }
 
+    /// Completes a repeating reminder and takes its repeat off, asking its
+    /// `#q` questions first like any other completion.
+    private func completeForLastTime(_ item: ReminderItem) {
+        pendingCompletion = PendingCompletion.ask(title: item.title, notes: item.notes) { answers in
+            _ = try? service.completeReminder(identifier: item.id, answers: answers, lastTime: true)
+            showToast("\(item.title) completed for the last time")
+            if showCompleted { Task { completedReminders = await service.fetchCompletedToday() } }
+        }
+    }
+
     private func markNotDone(_ item: ReminderItem) {
         guard let next = try? service.markNotDone(identifier: item.id) else {
             showToast("\(item.title) marked not done")
@@ -636,6 +648,11 @@ struct ContentView: View {
         Button("Pick Date...") { pickDateTargets = PickDateTargets(ids: [item.id]) }
             .onAppear { advanceMenuDates() }
         Divider()
+        if item.recurrenceFrequency != nil {
+            Button("Complete for the Last Time", systemImage: "checkmark.circle.badge.xmark") {
+                completeForLastTime(item)
+            }
+        }
         Button("Mark Not Done", systemImage: "xmark.circle") { markNotDone(item) }
     }
 
@@ -782,6 +799,9 @@ struct ContentView: View {
                     Label("Spreadsheet Sync", systemImage: "tablecells")
                 }
             }
+        }
+        .sheet(item: $pendingCompletion) { pending in
+            CompletionQuestionsView(pending: pending)
         }
         .navigationDestination(for: ReminderItem.self) { item in
             ReminderDetailView(reminderID: item.id)

@@ -7,6 +7,7 @@ struct ReminderDetailView: View {
     let reminderID: String
 
     @State private var showDeleteConfirmation = false
+    @State private var showLastTimeConfirmation = false
     @State private var showFollowUpDate = false
     @State private var showNotTodayAlert = false
     @State private var pendingCompletion: PendingCompletion?
@@ -276,6 +277,24 @@ struct ReminderDetailView: View {
                     Label("Follow Up", systemImage: "arrow.turn.up.right")
                 }
 
+                if let item, !item.isCompleted, item.recurrenceFrequency != nil {
+                    Button {
+                        showLastTimeConfirmation = true
+                    } label: {
+                        Label("Complete for the Last Time", systemImage: "checkmark.circle.badge.xmark")
+                    }
+                    .confirmationDialog(
+                        "Complete this and stop it repeating?",
+                        isPresented: $showLastTimeConfirmation,
+                        titleVisibility: .visible
+                    ) {
+                        Button("Complete for the Last Time") {
+                            askQuestions { answers in finishCompleting(item, answers: answers, lastTime: true) }
+                        }
+                        Button("Cancel", role: .cancel) {}
+                    }
+                }
+
                 if item?.isCompleted == false {
                     Button {
                         markNotDone()
@@ -433,7 +452,7 @@ struct ReminderDetailView: View {
         )
     }
 
-    private func finishCompleting(_ item: ReminderItem, answers: [String]) {
+    private func finishCompleting(_ item: ReminderItem, answers: [String], lastTime: Bool = false) {
         do {
             if hasChanges && !title.trimmingCharacters(in: .whitespaces).isEmpty {
                 try applyChanges()
@@ -441,7 +460,7 @@ struct ReminderDetailView: View {
             if item.isCompleted {
                 try service.toggleComplete(identifier: item.id)
             } else {
-                _ = try service.completeReminder(identifier: item.id, answers: answers)
+                _ = try service.completeReminder(identifier: item.id, answers: answers, lastTime: lastTime)
             }
             dismiss()
         } catch {

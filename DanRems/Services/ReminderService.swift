@@ -509,9 +509,16 @@ final class ReminderService {
 
     /// Completes a reminder and returns the next due date if it's recurring.
     /// `answers` are the replies to its `#q` questions, logged into the notes.
-    func completeReminder(identifier: String, answers: [String] = []) throws -> Date? {
+    ///
+    /// `lastTime` is for a repeating reminder that's finished for good: the
+    /// repeat is taken off first, so completing it leaves nothing behind to
+    /// come round again. Past completions stay in its history.
+    func completeReminder(identifier: String, answers: [String] = [], lastTime: Bool = false) throws -> Date? {
         guard let reminder = eventStore.calendarItem(withIdentifier: identifier) as? EKReminder else {
             throw ReminderError.notFound
+        }
+        if lastTime, let rules = reminder.recurrenceRules {
+            for rule in rules { reminder.removeRecurrenceRule(rule) }
         }
 
         var nextDueDate: Date?
