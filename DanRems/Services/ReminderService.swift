@@ -37,7 +37,8 @@ final class ReminderService {
             notes: reminder.notes,
             points: StoryPoints.parse(from: reminder.notes),
             inProgress: inProgress,
-            isFun: ReminderNotes.isFun(reminder.notes)
+            isFun: ReminderNotes.isFun(reminder.notes),
+            timing: ReminderNotes.timing(in: reminder.notes)
         )
     }
 
@@ -52,7 +53,30 @@ final class ReminderService {
             notes: reminder.notes,
             points: StoryPoints.parse(from: reminder.notes),
             inProgress: ReminderNotes.isInProgress(reminder.notes),
-            isFun: !ReminderNotes.isFun(reminder.notes)
+            isFun: !ReminderNotes.isFun(reminder.notes),
+            timing: ReminderNotes.timing(in: reminder.notes)
+        )
+        try eventStore.save(reminder, commit: true)
+        Task { await fetchReminders() }
+    }
+
+    /// Switches a reminder between "can be done any time" and "belongs to its
+    /// day". The tag is only written when the choice differs from the guess,
+    /// so notes stay clean and the guess can still change with the schedule.
+    func toggleFlexible(identifier: String) throws {
+        guard let reminder = eventStore.calendarItem(withIdentifier: identifier) as? EKReminder else {
+            throw ReminderError.notFound
+        }
+        let item = ReminderItem.from(reminder)
+        let wanted = !item.isFlexible
+        let timing: ReminderNotes.Timing? = wanted == item.isFlexibleByDefault
+            ? nil : (wanted ? .flexible : .dated)
+        reminder.notes = ReminderNotes.encode(
+            notes: reminder.notes,
+            points: StoryPoints.parse(from: reminder.notes),
+            inProgress: ReminderNotes.isInProgress(reminder.notes),
+            isFun: ReminderNotes.isFun(reminder.notes),
+            timing: timing
         )
         try eventStore.save(reminder, commit: true)
         Task { await fetchReminders() }
@@ -105,7 +129,8 @@ final class ReminderService {
                     notes: reminder.notes,
                     points: edit.points ?? StoryPoints.parse(from: reminder.notes),
                     inProgress: edit.wip ?? ReminderNotes.isInProgress(reminder.notes),
-                    isFun: edit.fun ?? ReminderNotes.isFun(reminder.notes)
+                    isFun: edit.fun ?? ReminderNotes.isFun(reminder.notes),
+                    timing: ReminderNotes.timing(in: reminder.notes)
                 )
             }
 
@@ -331,7 +356,7 @@ final class ReminderService {
             reminder.dueDateComponents = Calendar.current.dateComponents(components, from: dueDate)
         }
         reminder.notes = ReminderNotes.encode(
-            notes: notes, points: storyPoints, inProgress: false, isFun: false
+            notes: notes, points: storyPoints, inProgress: false, isFun: false, timing: nil
         )
         reminder.priority = priority
         if let recurrenceRule {
@@ -373,7 +398,8 @@ final class ReminderService {
             notes: notes,
             points: storyPoints,
             inProgress: ReminderNotes.isInProgress(reminder.notes),
-            isFun: ReminderNotes.isFun(reminder.notes)
+            isFun: ReminderNotes.isFun(reminder.notes),
+            timing: ReminderNotes.timing(in: reminder.notes)
         )
         reminder.priority = priority
         if let existing = reminder.recurrenceRules {
@@ -391,8 +417,94 @@ final class ReminderService {
             throw ReminderError.notFound
         }
         reminder.isCompleted.toggle()
+        // Reopening a miss gives it its plain title back.
+        if !reminder.isCompleted, let title = reminder.title, title.hasPrefix(ReminderItem.notDonePrefix) {
+            reminder.title = String(title.dropFirst(ReminderItem.notDonePrefix.count))
+        }
         try eventStore.save(reminder, commit: true)
         Task { await fetchReminders() }
+    }
+
+    /// Closes a reminder as not done: it leaves the lists like a completed one
+    /// but is titled `NOT DONE: …`, so the miss is on record. Returns the next
+    /// date when it repeats.
+    ///
+    /// A repeating reminder isn't completed at all. EventKit advances one in
+    /// place and keeps its own copy of the finished occurrence, and what that
+    /// copy is titled isn't ours to set. So the miss is filed as a separate,
+    /// already-completed reminder and the real one is just moved to its next
+    /// date, with its rotation left on the same turn since that turn wasn't done.
+    func markNotDone(identifier: String) throws -> Date? {
+        guard let reminder = eventStore.calendarItem(withIdentifier: identifier) as? EKReminder else {
+            throw ReminderError.notFound
+        }
+        let title = reminder.title ?? ""
+        let missTitle = title.hasPrefix(ReminderItem.notDonePrefix) ? title : ReminderItem.notDonePrefix + title
+        setInProgress(false, on: reminder)
+
+        var nextDue: Date?
+        if let rule = reminder.recurrenceRules?.first, var comps = reminder.dueDateComponents {
+            if comps.calendar == nil { comps.calendar = Calendar.current }
+            if let currentDue = comps.date {
+                let cal = Calendar.current
+                // Anything that can be done any time skips a full interval from
+                // today; a dated one keeps its rhythm and lands on its next
+                // date still ahead.
+                var next = ReminderItem.from(reminder).isFlexible
+                    ? cal.date(bySettingHour: cal.component(.hour, from: currentDue),
+                               minute: cal.component(.minute, from: currentDue),
+                               second: 0, of: Date()) ?? Date()
+                    : currentDue
+                let endOfToday = Date().endOfDay
+                for _ in 0..<1000 {
+                    guard let later = Self.date(after: next, by: rule) else { break }
+                    next = later
+                    if next > endOfToday { break }
+                }
+                if next > endOfToday { nextDue = next }
+            }
+        }
+
+        guard let nextDue else {
+            reminder.title = missTitle
+            reminder.isCompleted = true
+            try eventStore.save(reminder, commit: true)
+            reminders.removeAll { $0.id == identifier }
+            Task { await fetchReminders() }
+            return nil
+        }
+
+        let miss = EKReminder(eventStore: eventStore)
+        miss.title = missTitle
+        miss.calendar = reminder.calendar
+        miss.priority = reminder.priority
+        miss.dueDateComponents = reminder.dueDateComponents
+        miss.notes = reminder.notes
+        miss.isCompleted = true
+        try eventStore.save(miss, commit: false)
+
+        let cal = Calendar.current
+        var newComps = cal.dateComponents([.year, .month, .day], from: nextDue)
+        if reminder.dueDateComponents?.hour != nil { newComps.hour = cal.component(.hour, from: nextDue) }
+        if reminder.dueDateComponents?.minute != nil { newComps.minute = cal.component(.minute, from: nextDue) }
+        reminder.dueDateComponents = newComps
+        try eventStore.save(reminder, commit: false)
+        try eventStore.commit()
+
+        reminders.removeAll { $0.id == identifier }
+        Task { await fetchReminders() }
+        return nextDue
+    }
+
+    private static func date(after date: Date, by rule: EKRecurrenceRule) -> Date? {
+        let cal = Calendar.current
+        return switch rule.frequency {
+        case .daily: cal.date(byAdding: .day, value: rule.interval, to: date)
+        case .weekly: cal.date(byAdding: .weekOfYear, value: rule.interval, to: date)
+        case .monthly: cal.date(byAdding: .month, value: rule.interval, to: date)
+        case .yearly: cal.date(byAdding: .year, value: rule.interval, to: date)
+        @unknown default: nil
+        }
     }
 
     /// Completes a reminder and returns the next due date if it's recurring.
@@ -410,13 +522,7 @@ final class ReminderService {
             if dueDateComps.calendar == nil { dueDateComps.calendar = Calendar.current }
             if let currentDue = dueDateComps.date {
                 let cal = Calendar.current
-                nextDueDate = switch rule.frequency {
-                case .daily: cal.date(byAdding: .day, value: rule.interval, to: currentDue)
-                case .weekly: cal.date(byAdding: .weekOfYear, value: rule.interval, to: currentDue)
-                case .monthly: cal.date(byAdding: .month, value: rule.interval, to: currentDue)
-                case .yearly: cal.date(byAdding: .year, value: rule.interval, to: currentDue)
-                @unknown default: nil
-                }
+                nextDueDate = Self.date(after: currentDue, by: rule)
                 if let nextDueDate {
                     var newComps = cal.dateComponents([.year, .month, .day], from: nextDueDate)
                     if comps.hour != nil { newComps.hour = cal.component(.hour, from: nextDueDate) }
@@ -435,6 +541,8 @@ final class ReminderService {
         if let entry = ReminderNotes.logEntry(answers: answers, on: Date()) {
             reminder.notes = ReminderNotes.appendingLog(entry, to: reminder.notes)
         }
+        // Same save again: the next occurrence should open on the next turn.
+        reminder.notes = ReminderNotes.advancingRotation(in: reminder.notes)
         let carriedNotes = reminder.notes
         let isRecurring = reminder.hasRecurrenceRules
         reminder.isCompleted = true
@@ -497,7 +605,8 @@ final class ReminderService {
             notes: reminder.notes,
             points: StoryPoints.parse(from: reminder.notes),
             inProgress: false,
-            isFun: ReminderNotes.isFun(reminder.notes)
+            isFun: ReminderNotes.isFun(reminder.notes),
+            timing: ReminderNotes.timing(in: reminder.notes)
         )
         try eventStore.save(followUp, commit: true)
 
@@ -541,8 +650,8 @@ final class ReminderService {
         Task { await fetchReminders() }
     }
 
-    /// `only` limits the move to those reminders, so hidden long-term ones
-    /// keep their dates instead of being dragged into today unseen.
+    /// `only` limits the move to those reminders. Flexible ones are never
+    /// overdue, so they keep their dates either way.
     func moveOverdueToToday(only ids: Set<String>? = nil) throws {
         let endOfYesterday = Calendar.current.date(byAdding: .day, value: -1, to: Date().startOfDay)!.endOfDay
         let todayComponents = Calendar.current.dateComponents([.year, .month, .day], from: Date())
@@ -559,7 +668,9 @@ final class ReminderService {
         Task { await fetchReminders() }
     }
 
-    func fetchCompletionHistory(title: String, calendarIdentifier: String) async -> [Date] {
+    /// Every time a reminder was closed, newest first, misses included.
+    /// `title` is the plain title, without the not-done marker.
+    func fetchCompletionHistory(title: String, calendarIdentifier: String) async -> [CompletionRecord] {
         let calendar = calendars.first { $0.calendarIdentifier == calendarIdentifier }
         let cals = calendar.map { [$0] }
         let predicate = eventStore.predicateForCompletedReminders(
@@ -567,9 +678,11 @@ final class ReminderService {
         )
         let items = await fetchReminderItems(matching: predicate)
         return items
-            .filter { $0.title == title }
-            .compactMap(\.completionDate)
-            .sorted(by: >)
+            .filter { $0.baseTitle == title }
+            .compactMap { item in
+                item.completionDate.map { CompletionRecord(date: $0, notDone: item.isNotDone) }
+            }
+            .sorted { $0.date > $1.date }
     }
 
     func getReminder(identifier: String) -> ReminderItem? {

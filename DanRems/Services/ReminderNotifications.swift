@@ -65,7 +65,7 @@ enum ReminderNotifications {
             .prefix(maxDueAlerts)
             .map { item in
                 let content = UNMutableNotificationContent()
-                content.title = item.title
+                content.title = item.displayTitle
                 content.body = "Due now · \(item.listName)"
                 content.sound = .default
                 content.userInfo = [reminderIDKey: item.id]

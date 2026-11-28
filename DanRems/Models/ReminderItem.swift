@@ -2,6 +2,13 @@ import EventKit
 import SwiftUI
 import UIKit
 
+/// One past closing of a reminder, for its history list.
+struct CompletionRecord: Hashable, Sendable {
+    let date: Date
+    /// Closed as not done rather than completed.
+    let notDone: Bool
+}
+
 struct ReminderItem: Identifiable, Hashable, Sendable {
     let id: String
     var title: String
@@ -63,13 +70,31 @@ struct ReminderItem: Identifiable, Hashable, Sendable {
         return interval == 1 || unit.isEmpty ? every : "every \(interval)\(unit)"
     }
 
-    /// Slow-moving upkeep Dan doesn't want in front of him every day: anything
-    /// in the "Long Term House" list, plus anything that repeats every 3 months
+    /// The turns this reminder cycles through, next one first. Empty for
+    /// most reminders.
+    var rotation: [String] {
+        ReminderNotes.rotation(in: notes)
+    }
+
+    /// What this time round includes, or nil when there's no rotation or it's
+    /// a turn with nothing extra.
+    var currentTurn: String? {
+        guard let turn = rotation.first, turn != ReminderNotes.emptyTurn else { return nil }
+        return turn
+    }
+
+    /// The title plus whose turn it is: "Vacuum basement: stairs and theater
+    /// room". The stored title stays plain, because completion history is
+    /// matched by title and would split in two if the turn were written into it.
+    var displayTitle: String {
+        currentTurn.map { "\(title): \($0)" } ?? title
+    }
+
+    /// What `isFlexible` falls back to when the notes don't say: anything in
+    /// the "Long Term House" list, plus anything that repeats every 3 months
     /// or less often (garage shelves, dryer vent, tub edge). Most of those live
-    /// in the default Reminders list, so the list alone hid almost nothing.
-    /// High priority always shows, since that flag means "deal with this now".
-    var isLongTerm: Bool {
-        if isHighPriority { return false }
+    /// in the default Reminders list, so the list alone caught almost nothing.
+    var isFlexibleByDefault: Bool {
         if listName == "Long Term House" { return true }
         guard let recurrenceFrequency else { return false }
         let interval = recurrenceInterval ?? 1
@@ -82,13 +107,49 @@ struct ReminderItem: Identifiable, Hashable, Sendable {
         }
     }
 
+    /// Upkeep that can be done any time from its date on, as opposed to
+    /// something that belongs to its day. Its date means "available from", so
+    /// it is never overdue: Dan wants these offered, not held against him.
+    /// A `#flex` or `#dated` tag overrides the guess. High priority is always
+    /// dated, since that flag means "deal with this now".
+    var isFlexible: Bool {
+        if isHighPriority { return false }
+        return switch ReminderNotes.timing(in: notes) {
+        case .flexible: true
+        case .dated: false
+        case nil: isFlexibleByDefault
+        }
+    }
+
+    /// Flexible and its date has arrived: ready to be picked up.
+    var isAvailable: Bool {
+        guard !isCompleted, isFlexible, let dueDate else { return false }
+        return dueDate <= Date().endOfDay
+    }
+
+    /// Put in front of the title of a reminder that was closed without being
+    /// done. The title carries it, rather than a notes tag, so Apple Reminders
+    /// shows it too, and so a miss doesn't match the plain title that "last
+    /// done" and the completion count look for.
+    static let notDonePrefix = "NOT DONE: "
+
+    /// Closed as not done, rather than completed.
+    var isNotDone: Bool {
+        isCompleted && title.hasPrefix(Self.notDonePrefix)
+    }
+
+    /// The title without the not-done marker.
+    var baseTitle: String {
+        title.hasPrefix(Self.notDonePrefix) ? String(title.dropFirst(Self.notDonePrefix.count)) : title
+    }
+
     /// EventKit's 1–4 band, which Apple Reminders shows as High (!!!).
     var isHighPriority: Bool {
         (1...4).contains(priority)
     }
 
     var isOverdue: Bool {
-        guard !isCompleted, let dueDate else { return false }
+        guard !isCompleted, !isFlexible, let dueDate else { return false }
         return dueDate < Date().startOfDay
     }
 

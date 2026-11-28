@@ -10,6 +10,10 @@ import Foundation
 ///   - `#wip`   — started but not finished
 ///   - `#fun`   — the ones worth looking forward to
 ///   - `#q <question>?` — asked on completion, answers logged as `10/1 25mg`
+///   - `#flex` / `#dated` — overrides the guess at whether this can be done
+///     any time or belongs to its day, see `ReminderItem.isFlexible`
+///   - `#rot a | b` — the turns a repeating reminder cycles through, the
+///     next one first
 ///
 /// One type owns them all so that stripping and encoding can't disagree about
 /// what counts as a tag. Editors and labels read `ReminderItem.displayNotes`,
@@ -18,8 +22,34 @@ import Foundation
 /// Questions are the exception to the trailing tag line: they're free text, so
 /// a `#q` typed anywhere is honoured and survives `encode`. The editors list
 /// them in their own section and write them back with `combining`, one per
-/// line beneath the rest of the notes.
+/// line beneath the rest of the notes. The `#rot` line is free text too and is
+/// treated the same way.
 enum ReminderNotes {
+    /// Which kind of reminder this is, when the notes say so outright.
+    enum Timing: Sendable {
+        /// Can be done any time once its date arrives; never overdue.
+        case flexible
+        /// Belongs to its day, and is overdue after it.
+        case dated
+
+        var tag: String {
+            switch self {
+            case .flexible: "#flex"
+            case .dated: "#dated"
+            }
+        }
+    }
+
+    /// A turn with nothing extra in it — "just the basement this time".
+    static let emptyTurn = "-"
+
+    private static var flexPattern: Regex<Substring> { /(?i)#flex\b/ }
+
+    private static var datedPattern: Regex<Substring> { /(?i)#dated\b/ }
+
+    /// A whole line: `#rot stairs and theater room | -`.
+    private static var rotationPattern: Regex<(Substring, Substring)> { /(?i)^[ \t]*#rot[ \t]+(.+)$/ }
+
     /// Computed rather than stored: `Regex` isn't `Sendable`, so a static
     /// constant trips Swift 6's global-state check.
     private static var inProgressPattern: Regex<Substring> { /(?i)#wip\b/ }
@@ -47,6 +77,51 @@ enum ReminderNotes {
         return notes.firstMatch(of: funPattern) != nil
     }
 
+    /// `#dated` wins if both are somehow present: showing something as late
+    /// that didn't need to be is the smaller mistake.
+    static func timing(in notes: String?) -> Timing? {
+        guard let notes else { return nil }
+        if notes.firstMatch(of: datedPattern) != nil { return .dated }
+        if notes.firstMatch(of: flexPattern) != nil { return .flexible }
+        return nil
+    }
+
+    /// The turns on the `#rot` line, next one first. Only the first such line
+    /// counts. Empty when there isn't one.
+    static func rotation(in notes: String?) -> [String] {
+        guard let notes else { return [] }
+        for line in notes.split(separator: "\n") {
+            guard let match = String(line).firstMatch(of: rotationPattern) else { continue }
+            return match.1.split(separator: "|", omittingEmptySubsequences: false).map(normalizedTurn)
+        }
+        return []
+    }
+
+    /// One turn as it's stored: a single line with no `|`, and `-` for blank.
+    static func normalizedTurn(_ text: some StringProtocol) -> String {
+        let words = String(text).replacing("|", with: " ").split(whereSeparator: \.isWhitespace)
+        return words.isEmpty ? emptyTurn : words.joined(separator: " ")
+    }
+
+    /// The notes with the turn just done moved to the back of the `#rot` line.
+    /// The order on the line is the whole state, so there's no counter to get
+    /// out of step when the reminder is edited in Apple Reminders.
+    static func advancingRotation(in notes: String?) -> String? {
+        guard let notes else { return nil }
+        let turns = rotation(in: notes)
+        guard turns.count > 1 else { return notes }
+        var advanced = false
+        return notes.components(separatedBy: "\n").map { line in
+            guard !advanced, line.firstMatch(of: rotationPattern) != nil else { return line }
+            advanced = true
+            return rotationLine(Array(turns.dropFirst()) + [turns[0]])
+        }.joined(separator: "\n")
+    }
+
+    private static func rotationLine(_ turns: [String]) -> String {
+        "#rot " + turns.map(normalizedTurn).joined(separator: " | ")
+    }
+
     /// The questions to ask on completion, in the order they appear.
     static func questions(in notes: String?) -> [String] {
         guard let notes else { return [] }
@@ -55,23 +130,26 @@ enum ReminderNotes {
             .filter { $0 != "?" }
     }
 
-    /// The user-authored text, with every tag except `#q` removed.
+    /// The user-authored text, with every tag except `#q` and `#rot` removed.
     static func strippingTags(from notes: String?) -> String? {
         guard let notes else { return nil }
         // StoryPoints strips last so its whitespace cleanup runs after ours.
         let cleaned = notes
             .replacing(inProgressPattern, with: "")
             .replacing(funPattern, with: "")
+            .replacing(flexPattern, with: "")
+            .replacing(datedPattern, with: "")
         return StoryPoints.strippingTags(from: cleaned)
     }
 
-    /// `strippingTags`, then the questions too — what an editor or label
-    /// shows. Lines left empty by the removal go with it.
+    /// `strippingTags`, then the questions and the `#rot` line too — what an
+    /// editor or label shows. Lines left empty by the removal go with it.
     static func strippingTagsAndQuestions(from notes: String?) -> String? {
         guard let notes = strippingTags(from: notes) else { return nil }
         let cleaned = notes
             .split(separator: "\n", omittingEmptySubsequences: false)
             .compactMap { line -> String? in
+                if String(line).firstMatch(of: rotationPattern) != nil { return nil }
                 guard line.firstMatch(of: questionPattern) != nil else { return String(line) }
                 let rest = line.replacing(questionPattern, with: "")
                     .replacing(/[ \t]{2,}/, with: " ")
@@ -95,7 +173,7 @@ enum ReminderNotes {
     }
 
     /// Adds a log line to the end of the text, above any trailing run of
-    /// question-only lines and the tag line, so the history reads oldest
+    /// question-only lines, the `#rot` line and the tag line, so the history reads oldest
     /// first with the questions underneath.
     static func appendingLog(_ entry: String, to notes: String?) -> String? {
         var lines = strippingTags(from: notes)
@@ -107,7 +185,8 @@ enum ReminderNotes {
             notes: lines.joined(separator: "\n"),
             points: StoryPoints.parse(from: notes),
             inProgress: isInProgress(notes),
-            isFun: isFun(notes)
+            isFun: isFun(notes),
+            timing: timing(in: notes)
         )
     }
 
@@ -143,26 +222,34 @@ enum ReminderNotes {
     /// the inverse of `strippingTagsAndQuestions` and `questions(in:)`. Each
     /// question gets its own line at the end, which is where `appendingLog`
     /// expects to find them.
-    static func combining(notes: String?, questions: [String]) -> String? {
+    ///
+    /// `rotation` goes back the same way, as one `#rot` line after them. A
+    /// single turn isn't a rotation, so it's dropped.
+    static func combining(notes: String?, questions: [String], rotation: [String]) -> String? {
         var lines: [String] = []
         if let body = notes?.trimmingCharacters(in: .whitespacesAndNewlines), !body.isEmpty {
             lines.append(body)
         }
         lines += questions.compactMap(normalizedQuestion).map { "#q \($0)" }
+        if rotation.count > 1 { lines.append(rotationLine(rotation)) }
         return lines.isEmpty ? nil : lines.joined(separator: "\n")
     }
 
     private static func isQuestionOnly(_ line: String) -> Bool {
-        line.firstMatch(of: questionPattern) != nil
+        if line.firstMatch(of: rotationPattern) != nil { return true }
+        return line.firstMatch(of: questionPattern) != nil
             && line.replacing(questionPattern, with: "").trimmingCharacters(in: .whitespaces).isEmpty
     }
 
     /// Rebuilds a notes string from user-authored text plus the current tags,
     /// gathering them onto a single trailing line.
-    static func encode(notes: String?, points: StoryPoints?, inProgress: Bool, isFun: Bool) -> String? {
+    static func encode(
+        notes: String?, points: StoryPoints?, inProgress: Bool, isFun: Bool, timing: Timing?
+    ) -> String? {
         var tags: [String] = []
         if inProgress { tags.append("#wip") }
         if isFun { tags.append("#fun") }
+        if let timing { tags.append(timing.tag) }
         if let points { tags.append("#sp\(points.label)") }
 
         let body = strippingTags(from: notes)

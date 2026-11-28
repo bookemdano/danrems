@@ -5,6 +5,8 @@ struct ReminderRow: View {
     let item: ReminderItem
     var showDate = false
     var showScheduleInfo = false
+    /// For the Available section: a quiet "since 10/3" in place of a due date.
+    var showAvailableSince = false
     var onComplete: ((String, String, Date?) -> Void)?
     var onUncomplete: (() -> Void)?
 
@@ -16,7 +18,12 @@ struct ReminderRow: View {
             if onComplete != nil {
                 Button {
                     if !item.isCompleted {
-                        if !item.isDueToday {
+                        if item.isFlexible {
+                            // No "isn't due today" question for these: the
+                            // date was only when it became available, and the
+                            // repeat should count from the day it got done.
+                            complete(movingToToday: true)
+                        } else if !item.isDueToday {
                             showNotTodayAlert = true
                         } else {
                             complete()
@@ -26,7 +33,8 @@ struct ReminderRow: View {
                         onUncomplete?()
                     }
                 } label: {
-                    Image(systemName: item.isCompleted ? "checkmark.circle.fill" : "circle")
+                    Image(systemName: item.isNotDone ? "xmark.circle.fill"
+                          : item.isCompleted ? "checkmark.circle.fill" : "circle")
                         .foregroundStyle(item.isCompleted ? .gray : .accentColor)
                         .imageScale(.large)
                 }
@@ -52,7 +60,7 @@ struct ReminderRow: View {
                             .font(.caption)
                             .foregroundStyle(.orange)
                     }
-                    Text(item.title)
+                    Text(item.displayTitle)
                         .strikethrough(item.isCompleted)
                         .foregroundStyle(item.isOverdue ? .red : .primary)
 
@@ -93,13 +101,19 @@ struct ReminderRow: View {
                         .foregroundStyle(item.isOverdue ? .red : .secondary)
                 }
 
+                if showAvailableSince, let dueDate = item.dueDate, !item.isDueToday {
+                    Text("Available since \(dueDate.formatted(.dateTime.month(.abbreviated).day()))")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
                 if showScheduleInfo {
                     if item.isCompleted, let completionDate = item.completionDate {
                         Text("Completed \(completionDate.formatted(.dateTime.month(.abbreviated).day().year()))")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     } else if let dueDate = item.dueDate {
-                        Text("Due \(dueDate.formatted(.dateTime.month(.abbreviated).day().year()))")
+                        Text("\(item.isFlexible ? "Available" : "Due") \(dueDate.formatted(.dateTime.month(.abbreviated).day().year()))")
                             .font(.caption)
                             .foregroundStyle(item.isOverdue ? .red : .secondary)
                     }

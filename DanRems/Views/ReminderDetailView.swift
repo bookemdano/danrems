@@ -24,12 +24,13 @@ struct ReminderDetailView: View {
     @State private var includeTime = false
     @State private var notes = ""
     @State private var questions: [String] = []
+    @State private var rotation: [String] = []
     @State private var priority = 0
     @State private var storyPoints: StoryPoints?
     @State private var recurrenceType: RecurrenceType = .none
     @State private var recurrenceInterval = 1
     @State private var showHistory = false
-    @State private var completionHistory: [Date] = []
+    @State private var completionHistory: [CompletionRecord] = []
 
     private var item: ReminderItem? {
         service.getReminder(identifier: reminderID)
@@ -63,6 +64,7 @@ struct ReminderDetailView: View {
             || dueDateChanged
             || notes != (item.displayNotes ?? "")
             || questions != item.questions
+            || rotation != item.rotation
             || priority != item.priority
             || storyPoints != item.storyPoints
             || recurrenceType != origRecurrence
@@ -86,7 +88,12 @@ struct ReminderDetailView: View {
             if let item {
                 ToolbarItem(placement: .primaryAction) {
                     Button {
-                        if !item.isCompleted && !item.isDueToday {
+                        if !item.isCompleted && item.isFlexible {
+                            // No "isn't due today" question for these: the
+                            // date was only when it became available, and the
+                            // repeat should count from the day it got done.
+                            completeItem(item, movingToToday: true)
+                        } else if !item.isCompleted && !item.isDueToday {
                             showNotTodayAlert = true
                         } else {
                             completeItem(item)
@@ -235,7 +242,21 @@ struct ReminderDetailView: View {
 
             QuestionsSection(questions: $questions, lastAnswers: item?.lastAnswers ?? [:])
 
+            RotationSection(turns: $rotation)
+
             Section {
+                Toggle(isOn: Binding(
+                    get: { item?.isFlexible ?? false },
+                    set: { _ in try? service.toggleFlexible(identifier: reminderID) }
+                )) {
+                    Text("Can Be Done Any Time")
+                    Text(item?.isHighPriority == true
+                         ? "High priority always belongs to its day."
+                         : "Listed as available from its date on, never as overdue.")
+                }
+                .disabled(item?.isHighPriority == true)
+
+
                 Toggle("In Progress", isOn: Binding(
                     get: { item?.isInProgress ?? false },
                     set: { _ in try? service.toggleInProgress(identifier: reminderID) }
@@ -255,6 +276,14 @@ struct ReminderDetailView: View {
                     Label("Follow Up", systemImage: "arrow.turn.up.right")
                 }
 
+                if item?.isCompleted == false {
+                    Button {
+                        markNotDone()
+                    } label: {
+                        Label("Mark Not Done", systemImage: "xmark.circle")
+                    }
+                }
+
                 Button(role: .destructive) {
                     showDeleteConfirmation = true
                 } label: {
@@ -268,7 +297,7 @@ struct ReminderDetailView: View {
                         if newValue, let item {
                             Task {
                                 completionHistory = await service.fetchCompletionHistory(
-                                    title: item.title, calendarIdentifier: item.listIdentifier
+                                    title: item.baseTitle, calendarIdentifier: item.listIdentifier
                                 )
                             }
                         }
@@ -279,9 +308,13 @@ struct ReminderDetailView: View {
                         Text("No completions found")
                             .foregroundStyle(.secondary)
                     } else {
-                        ForEach(completionHistory, id: \.self) { date in
-                            Text(date.formatted(.dateTime.month(.abbreviated).day().year().hour().minute()))
-                                .foregroundStyle(.secondary)
+                        ForEach(completionHistory, id: \.self) { record in
+                            Label(
+                                record.date.formatted(.dateTime.month(.abbreviated).day().year().hour().minute())
+                                    + (record.notDone ? " · not done" : ""),
+                                systemImage: record.notDone ? "xmark.circle" : "checkmark.circle"
+                            )
+                            .foregroundStyle(.secondary)
                         }
                     }
                 }
@@ -297,6 +330,7 @@ struct ReminderDetailView: View {
         title = item.title
         notes = item.displayNotes ?? ""
         questions = item.questions
+        rotation = item.rotation
         priority = item.priority
         storyPoints = item.storyPoints
         if let date = item.dueDate {
@@ -324,7 +358,7 @@ struct ReminderDetailView: View {
     private func applyChanges() throws {
         let calendar = service.calendars[selectedCalendarIndex]
         let date = hasDueDate ? dueDate : nil
-        let noteText = ReminderNotes.combining(notes: notes, questions: questions)
+        let noteText = ReminderNotes.combining(notes: notes, questions: questions, rotation: rotation)
         let rule = recurrenceType.rule(interval: recurrenceInterval)
 
         try service.updateReminder(
@@ -365,6 +399,19 @@ struct ReminderDetailView: View {
         }
     }
 
+    /// Closes it as a miss. Unsaved edits go in first, same as completing.
+    private func markNotDone() {
+        do {
+            if hasChanges && !title.trimmingCharacters(in: .whitespaces).isEmpty {
+                try applyChanges()
+            }
+            _ = try service.markNotDone(identifier: reminderID)
+            dismiss()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
     private func completeItem(_ item: ReminderItem, movingToToday: Bool = false) {
         guard !item.isCompleted else {
             finishCompleting(item, answers: [])
@@ -381,7 +428,7 @@ struct ReminderDetailView: View {
     private func askQuestions(then complete: @escaping ([String]) -> Void) {
         pendingCompletion = PendingCompletion.ask(
             title: title,
-            notes: ReminderNotes.combining(notes: notes, questions: questions),
+            notes: ReminderNotes.combining(notes: notes, questions: questions, rotation: rotation),
             complete: complete
         )
     }

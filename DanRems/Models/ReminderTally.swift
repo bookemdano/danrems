@@ -9,7 +9,8 @@ struct ReminderTally {
 
     init(_ items: [ReminderItem]) {
         count = items.count
-        completed = items.filter(\.isCompleted).count
+        // A miss is closed, but it isn't "done".
+        completed = items.filter { $0.isCompleted && !$0.isNotDone }.count
         points = items.compactMap(\.storyPoints).reduce(0) { $0 + $1.value }
     }
 

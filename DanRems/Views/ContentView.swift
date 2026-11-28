@@ -27,9 +27,8 @@ struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var showCompleted = false
     @State private var showUpcoming = false
-    /// Off by default and remembered, so the long-term house upkeep stays out
-    /// of sight until Dan goes looking for it.
-    @AppStorage("showLongTerm") private var showLongTerm = false
+    /// Remembered, so the pool of any-time upkeep can be folded away.
+    @AppStorage("showAvailable") private var showAvailable = true
     @State private var upcomingDays = 3
     @State private var showSearch = false
     @State private var showNewReminder = false
@@ -48,22 +47,19 @@ struct ContentView: View {
     @State private var pendingPlan: ResolvedPlan?
     @State private var planError: String?
 
-    /// The loaded reminders minus the long-term ones while those are hidden.
-    /// Everything on screen reads from this rather than `service.reminders`.
-    private var visibleReminders: [ReminderItem] {
-        showLongTerm ? service.reminders : service.reminders.filter { !$0.isLongTerm }
-    }
-
-    private var hiddenLongTermCount: Int {
-        showLongTerm ? 0 : service.reminders.filter { $0.isLongTerm && ($0.isOverdue || $0.isDueToday) }.count
-    }
-
     private var overdueReminders: [ReminderItem] {
-        visibleReminders.filter(\.isOverdue)
+        service.reminders.filter(\.isOverdue)
+    }
+
+    /// Any-time upkeep whose date has arrived, longest-waiting first. These
+    /// stay out of Overdue and Today: nothing here is late, it's just ready.
+    private var availableReminders: [ReminderItem] {
+        service.reminders.filter(\.isAvailable)
+            .sorted { ($0.dueDate ?? .distantPast, $0.title) < ($1.dueDate ?? .distantPast, $1.title) }
     }
 
     private var orderedTodayReminders: [ReminderItem] {
-        let today = visibleReminders.filter { $0.isDueToday && !$0.isOverdue }
+        let today = service.reminders.filter { $0.isDueToday && !$0.isOverdue && !$0.isAvailable }
         let idSet = Set(today.map(\.id))
         let validOrder = todayOrder.filter { idSet.contains($0) }
         let newItems = today.filter { !validOrder.contains($0.id) }.map(\.id)
@@ -82,8 +78,7 @@ struct ContentView: View {
     }
 
     private var groupedUpcoming: [(String, [(String, [ReminderItem])])] {
-        let shown = showLongTerm ? upcomingReminders : upcomingReminders.filter { !$0.isLongTerm }
-        let byDay = Dictionary(grouping: shown) { item -> String in
+        let byDay = Dictionary(grouping: upcomingReminders) { item -> String in
             guard let date = item.dueDate else { return "No Date" }
             return date.formatted(.dateTime.weekday(.wide).month(.abbreviated).day())
         }
@@ -106,6 +101,9 @@ struct ContentView: View {
             ReminderExport.Group(title: "Overdue — \($0.0)", items: $0.1)
         }
         groups.append(ReminderExport.Group(title: "Today", items: orderedTodayReminders))
+        if showAvailable, !availableReminders.isEmpty {
+            groups.append(ReminderExport.Group(title: "Available any time (not overdue)", items: availableReminders))
+        }
         if showUpcoming {
             for (dayLabel, listGroups) in groupedUpcoming {
                 for (listName, items) in listGroups {
@@ -369,9 +367,9 @@ struct ContentView: View {
     }
 
     private func syncTodayOrder() {
-        // All of today, hidden or not, so a long-term item keeps its place
-        // in the order while Show Long Term is off.
-        let today = service.reminders.filter { $0.isDueToday && !$0.isOverdue }
+        // The same set the Today section shows, so the offsets `onMove` hands
+        // back line up with `todayOrder`.
+        let today = service.reminders.filter { $0.isDueToday && !$0.isOverdue && !$0.isAvailable }
         let idSet = Set(today.map(\.id))
         let validOrder = todayOrder.filter { idSet.contains($0) }
         let newItems = today.filter { !validOrder.contains($0.id) }.map(\.id)
@@ -392,6 +390,17 @@ struct ContentView: View {
         } else {
             showToast("\(title) completed", reminderID: id)
         }
+    }
+
+    private func markNotDone(_ item: ReminderItem) {
+        guard let next = try? service.markNotDone(identifier: item.id) else {
+            showToast("\(item.title) marked not done")
+            if showCompleted { Task { completedReminders = await service.fetchCompletedToday() } }
+            return
+        }
+        showToast("\(item.title) not done, next \(next.formatted(.dateTime.month(.abbreviated).day().year()))",
+                  reminderID: item.id)
+        if showCompleted { Task { completedReminders = await service.fetchCompletedToday() } }
     }
 
     private func showToast(_ message: String, reminderID: String? = nil) {
@@ -547,6 +556,21 @@ struct ContentView: View {
         }
     }
 
+    @ViewBuilder
+    private func availableRow(for item: ReminderItem) -> some View {
+        if isSelecting {
+            Button { toggleSelection(item.id) } label: {
+                selectableContent(for: item, showExtras: true)
+            }
+            .buttonStyle(.plain)
+        } else {
+            NavigationLink(value: item) {
+                ReminderRow(item: item, showAvailableSince: true, onComplete: handleComplete)
+            }
+            .contextMenu { dateContextMenu(for: item) }
+        }
+    }
+
     private func checkbox(checked: Bool) -> some View {
         ZStack {
             RoundedRectangle(cornerRadius: 5)
@@ -611,6 +635,8 @@ struct ContentView: View {
         // has exactly once, so the rotating dates step once per opening.
         Button("Pick Date...") { pickDateTargets = PickDateTargets(ids: [item.id]) }
             .onAppear { advanceMenuDates() }
+        Divider()
+        Button("Mark Not Done", systemImage: "xmark.circle") { markNotDone(item) }
     }
 
     /// "Week (Wed 10/29)" — the shortcut plus the day it lands on.
@@ -672,13 +698,23 @@ struct ContentView: View {
                 ReminderSectionHeader(title: "Today", items: orderedTodayReminders)
             }
 
-            Section {
-                Toggle(isOn: $showLongTerm) {
-                    Text("Show Long Term")
-                    if hiddenLongTermCount > 0 {
-                        Text("\(hiddenLongTermCount) hidden today")
+            if !availableReminders.isEmpty {
+                Section {
+                    Toggle(isOn: $showAvailable) {
+                        Text("Show Available")
+                        Text("\(availableReminders.count) you could do any time")
                     }
+                    if showAvailable {
+                        ForEach(availableReminders) { item in
+                            availableRow(for: item)
+                        }
+                    }
+                } header: {
+                    ReminderSectionHeader(title: "Available", items: showAvailable ? availableReminders : [])
                 }
+            }
+
+            Section {
                 Toggle("Show Upcoming", isOn: $showUpcoming)
                     .onChange(of: showUpcoming) { _, newValue in
                         if newValue {
@@ -754,7 +790,7 @@ struct ContentView: View {
             ReminderDetailView(reminderID: destination.id)
         }
         .overlay {
-            if visibleReminders.isEmpty && !showCompleted && !showUpcoming {
+            if service.reminders.isEmpty && !showCompleted && !showUpcoming {
                 ContentUnavailableView(
                     "All Clear",
                     systemImage: "checkmark.circle",

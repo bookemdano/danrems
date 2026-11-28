@@ -19,6 +19,7 @@ struct ReminderEditView: View {
     @State private var includeTime = false
     @State private var notes = ""
     @State private var questions: [String] = []
+    @State private var rotation: [String] = []
     @State private var lastAnswers: [String: String] = [:]
     @State private var priority = 0
     @State private var storyPoints: StoryPoints?
@@ -91,6 +92,8 @@ struct ReminderEditView: View {
                 }
 
                 QuestionsSection(questions: $questions, lastAnswers: lastAnswers)
+
+                RotationSection(turns: $rotation)
             }
             .navigationTitle(navigationTitle)
             .toolbar {
@@ -121,6 +124,7 @@ struct ReminderEditView: View {
         title = item.title
         notes = item.displayNotes ?? ""
         questions = item.questions
+        rotation = item.rotation
         lastAnswers = item.lastAnswers
         priority = item.priority
         storyPoints = item.storyPoints
@@ -142,7 +146,7 @@ struct ReminderEditView: View {
     private func save() {
         let calendar = service.calendars[selectedCalendarIndex]
         let date = hasDueDate ? dueDate : nil
-        let noteText = ReminderNotes.combining(notes: notes, questions: questions)
+        let noteText = ReminderNotes.combining(notes: notes, questions: questions, rotation: rotation)
         let rule = recurrenceType.rule(interval: recurrenceInterval)
 
         do {
