@@ -29,6 +29,7 @@ struct ContentView: View {
     @State private var showUpcoming = false
     /// Remembered, so the pool of any-time upkeep can be folded away.
     @AppStorage("showAvailable") private var showAvailable = true
+    @AppStorage("showOutdoor") private var showOutdoor = true
     @State private var upcomingDays = 3
     @State private var showSearch = false
     @State private var showNewReminder = false
@@ -50,18 +51,26 @@ struct ContentView: View {
     @State private var pendingCompletion: PendingCompletion?
 
     private var overdueReminders: [ReminderItem] {
-        service.reminders.filter(\.isOverdue)
+        service.reminders.filter { $0.isOverdue && !$0.isOutdoor }
+    }
+
+    /// Everything tagged outdoor that's due or available, oldest first. Pulled
+    /// out of the other sections because whether it gets done depends on the
+    /// weather, not on which day it was put down for.
+    private var outdoorReminders: [ReminderItem] {
+        service.reminders.filter(\.isOutdoor)
+            .sorted { ($0.dueDate ?? .distantPast, $0.title) < ($1.dueDate ?? .distantPast, $1.title) }
     }
 
     /// Any-time upkeep whose date has arrived, longest-waiting first. These
     /// stay out of Overdue and Today: nothing here is late, it's just ready.
     private var availableReminders: [ReminderItem] {
-        service.reminders.filter(\.isAvailable)
+        service.reminders.filter { $0.isAvailable && !$0.isOutdoor }
             .sorted { ($0.dueDate ?? .distantPast, $0.title) < ($1.dueDate ?? .distantPast, $1.title) }
     }
 
     private var orderedTodayReminders: [ReminderItem] {
-        let today = service.reminders.filter { $0.isDueToday && !$0.isOverdue && !$0.isAvailable }
+        let today = service.reminders.filter { $0.isDueToday && !$0.isOverdue && !$0.isAvailable && !$0.isOutdoor }
         let idSet = Set(today.map(\.id))
         let validOrder = todayOrder.filter { idSet.contains($0) }
         let newItems = today.filter { !validOrder.contains($0.id) }.map(\.id)
@@ -103,6 +112,9 @@ struct ContentView: View {
             ReminderExport.Group(title: "Overdue — \($0.0)", items: $0.1)
         }
         groups.append(ReminderExport.Group(title: "Today", items: orderedTodayReminders))
+        if showOutdoor, !outdoorReminders.isEmpty {
+            groups.append(ReminderExport.Group(title: "Outdoor and garage", items: outdoorReminders))
+        }
         if showAvailable, !availableReminders.isEmpty {
             groups.append(ReminderExport.Group(title: "Available any time (not overdue)", items: availableReminders))
         }
@@ -371,7 +383,7 @@ struct ContentView: View {
     private func syncTodayOrder() {
         // The same set the Today section shows, so the offsets `onMove` hands
         // back line up with `todayOrder`.
-        let today = service.reminders.filter { $0.isDueToday && !$0.isOverdue && !$0.isAvailable }
+        let today = service.reminders.filter { $0.isDueToday && !$0.isOverdue && !$0.isAvailable && !$0.isOutdoor }
         let idSet = Set(today.map(\.id))
         let validOrder = todayOrder.filter { idSet.contains($0) }
         let newItems = today.filter { !validOrder.contains($0.id) }.map(\.id)
@@ -713,6 +725,22 @@ struct ContentView: View {
                 }
             } header: {
                 ReminderSectionHeader(title: "Today", items: orderedTodayReminders)
+            }
+
+            if !outdoorReminders.isEmpty {
+                Section {
+                    Toggle(isOn: $showOutdoor) {
+                        Text("Show Outdoor")
+                        Text("\(outdoorReminders.count) outside or in the garage")
+                    }
+                    if showOutdoor {
+                        ForEach(outdoorReminders) { item in
+                            availableRow(for: item)
+                        }
+                    }
+                } header: {
+                    ReminderSectionHeader(title: "Outdoor", items: showOutdoor ? outdoorReminders : [])
+                }
             }
 
             if !availableReminders.isEmpty {

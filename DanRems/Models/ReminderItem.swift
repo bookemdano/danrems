@@ -67,7 +67,22 @@ struct ReminderItem: Identifiable, Hashable, Sendable {
         case .yearly: ("yearly", "y")
         @unknown default: ("repeats", "")
         }
-        return interval == 1 || unit.isEmpty ? every : "every \(interval)\(unit)"
+        let rate = interval == 1 || unit.isEmpty ? every : "every \(interval)\(unit)"
+        guard let repeatWeekday, Calendar.current.shortWeekdaySymbols.indices.contains(repeatWeekday - 1) else {
+            return rate
+        }
+        return "\(rate) on \(Calendar.current.shortWeekdaySymbols[repeatWeekday - 1])"
+    }
+
+    /// The weekday (1 = Sunday) this reminder's repeats are nudged onto, if set.
+    var repeatWeekday: Int? {
+        ReminderNotes.weekday(in: notes)
+    }
+
+    /// Outside or garage work, tagged `#outdoor`. Shown in its own section so
+    /// it can be picked up when the weather suits, whatever its date.
+    var isOutdoor: Bool {
+        ReminderNotes.isOutdoor(notes)
     }
 
     /// The turns this reminder cycles through, next one first. Empty for

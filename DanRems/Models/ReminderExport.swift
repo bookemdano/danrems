@@ -98,6 +98,7 @@ enum ReminderExport {
         if let priority = priorityText(item.priority) { facts.append(priority) }
         if item.isInProgress { facts.append("in progress") }
         if item.isFun { facts.append("fun") }
+        if item.isOutdoor { facts.append("outdoor") }
         if let recurrence = recurrenceText(item) { facts.append(recurrence) }
         if item.isCompleted, let completed = item.completionDate {
             facts.append("completed \(completed.formatted(.dateTime.month(.abbreviated).day().hour().minute()))")
@@ -139,6 +140,7 @@ enum ReminderExport {
               "points": 2,
               "wip": true,
               "fun": false,
+              "outdoor": false,
               "list": "\(listNames.first ?? "Home")",
               "why": "short reason, shown in the preview"
             }
@@ -154,6 +156,7 @@ enum ReminderExport {
         - `points` — size from 0.1 to 100, Fibonacci-style: 0.5, 1, 2, 3, 5, 8, 13.
         - `wip` — true if it's started, false to clear.
         - `fun` — true if it's one to look forward to, false to clear.
+        - `outdoor` — true for outside or garage work, false to clear.
         - `list` — \(lists).
         - `why` — optional one-liner, shown beside the change in the preview.
 

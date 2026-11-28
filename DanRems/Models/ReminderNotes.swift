@@ -12,6 +12,8 @@ import Foundation
 ///   - `#q <question>?` — asked on completion, answers logged as `10/1 25mg`
 ///   - `#flex` / `#dated` — overrides the guess at whether this can be done
 ///     any time or belongs to its day, see `ReminderItem.isFlexible`
+///   - `#outdoor` — outside or garage work, kept in its own section
+///   - `#onsat` (`#onsun` … `#onsat`) — the weekday a repeat should land on
 ///   - `#rot a | b` — the turns a repeating reminder cycles through, the
 ///     next one first
 ///
@@ -45,6 +47,14 @@ enum ReminderNotes {
 
     private static var flexPattern: Regex<Substring> { /(?i)#flex\b/ }
 
+    private static var outdoorPattern: Regex<Substring> { /(?i)#outdoor\b/ }
+
+    /// `#onmon` … `#onsun`.
+    private static var weekdayPattern: Regex<(Substring, Substring)> { /(?i)#on(sun|mon|tue|wed|thu|fri|sat)\b/ }
+
+    /// In `Calendar` weekday order, so index + 1 is the weekday number.
+    private static let weekdayCodes = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"]
+
     private static var datedPattern: Regex<Substring> { /(?i)#dated\b/ }
 
     /// A whole line: `#rot stairs and theater room | -`.
@@ -75,6 +85,33 @@ enum ReminderNotes {
     static func isFun(_ notes: String?) -> Bool {
         guard let notes else { return false }
         return notes.firstMatch(of: funPattern) != nil
+    }
+
+    static func isOutdoor(_ notes: String?) -> Bool {
+        guard let notes else { return false }
+        return notes.firstMatch(of: outdoorPattern) != nil
+    }
+
+    /// The `Calendar` weekday (1 = Sunday) a repeat should land on, if set.
+    static func weekday(in notes: String?) -> Int? {
+        guard let notes, let match = notes.firstMatch(of: weekdayPattern) else { return nil }
+        return weekdayCodes.firstIndex(of: match.1.lowercased()).map { $0 + 1 }
+    }
+
+    /// `date` moved to the nearest `weekday`, at most three days either way,
+    /// so "weekly, on Saturday" stays about a week whichever day it got done.
+    /// Never lands on or before `earliest`: a short repeat pulled backwards
+    /// would otherwise come due again the day it was completed.
+    static func snapping(_ date: Date, toWeekday weekday: Int?, after earliest: Date) -> Date {
+        guard let weekday, (1...7).contains(weekday) else { return date }
+        let cal = Calendar.current
+        var offset = (weekday - cal.component(.weekday, from: date) + 7) % 7
+        if offset > 3 { offset -= 7 }
+        var snapped = cal.date(byAdding: .day, value: offset, to: date) ?? date
+        while snapped <= earliest {
+            snapped = cal.date(byAdding: .day, value: 7, to: snapped) ?? snapped.addingTimeInterval(7 * 86400)
+        }
+        return snapped
     }
 
     /// `#dated` wins if both are somehow present: showing something as late
@@ -139,6 +176,8 @@ enum ReminderNotes {
             .replacing(funPattern, with: "")
             .replacing(flexPattern, with: "")
             .replacing(datedPattern, with: "")
+            .replacing(outdoorPattern, with: "")
+            .replacing(weekdayPattern, with: "")
         return StoryPoints.strippingTags(from: cleaned)
     }
 
@@ -186,7 +225,9 @@ enum ReminderNotes {
             points: StoryPoints.parse(from: notes),
             inProgress: isInProgress(notes),
             isFun: isFun(notes),
-            timing: timing(in: notes)
+            timing: timing(in: notes),
+            isOutdoor: isOutdoor(notes),
+            weekday: weekday(in: notes)
         )
     }
 
@@ -244,12 +285,14 @@ enum ReminderNotes {
     /// Rebuilds a notes string from user-authored text plus the current tags,
     /// gathering them onto a single trailing line.
     static func encode(
-        notes: String?, points: StoryPoints?, inProgress: Bool, isFun: Bool, timing: Timing?
+        notes: String?, points: StoryPoints?, inProgress: Bool, isFun: Bool, timing: Timing?, isOutdoor: Bool, weekday: Int?
     ) -> String? {
         var tags: [String] = []
         if inProgress { tags.append("#wip") }
         if isFun { tags.append("#fun") }
         if let timing { tags.append(timing.tag) }
+        if isOutdoor { tags.append("#outdoor") }
+        if let weekday, weekdayCodes.indices.contains(weekday - 1) { tags.append("#on" + weekdayCodes[weekday - 1]) }
         if let points { tags.append("#sp\(points.label)") }
 
         let body = strippingTags(from: notes)

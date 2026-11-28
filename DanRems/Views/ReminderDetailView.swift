@@ -40,12 +40,15 @@ struct ReminderDetailView: View {
     private var nextDueDate: Date? {
         guard recurrenceType != .none, hasDueDate else { return nil }
         let cal = Calendar.current
-        return switch recurrenceType {
+        let next: Date? = switch recurrenceType {
         case .none: nil
         case .daily: cal.date(byAdding: .day, value: recurrenceInterval, to: dueDate)
         case .weekly: cal.date(byAdding: .weekOfYear, value: recurrenceInterval, to: dueDate)
         case .monthly: cal.date(byAdding: .month, value: recurrenceInterval, to: dueDate)
         case .yearly: cal.date(byAdding: .year, value: recurrenceInterval, to: dueDate)
+        }
+        return next.map {
+            ReminderNotes.snapping($0, toWeekday: item?.repeatWeekday, after: Date().endOfDay)
         }
     }
 
@@ -219,6 +222,15 @@ struct ReminderDetailView: View {
                 if recurrenceType != .none {
                     Stepper("Every \(recurrenceInterval) \(recurrenceType.unit)\(recurrenceInterval > 1 ? "s" : "")",
                             value: $recurrenceInterval, in: 1...999)
+                    Picker("Lands On", selection: Binding(
+                        get: { item?.repeatWeekday ?? 0 },
+                        set: { try? service.setWeekday($0 == 0 ? nil : $0, identifier: reminderID) }
+                    )) {
+                        Text("Any Day").tag(0)
+                        ForEach(1...7, id: \.self) { day in
+                            Text(Calendar.current.weekdaySymbols[day - 1]).tag(day)
+                        }
+                    }
                     if let next = nextDueDate {
                         LabeledContent("Next Due") {
                             Text(next, format: .dateTime.month(.abbreviated).day().year())
@@ -270,6 +282,14 @@ struct ReminderDetailView: View {
                     Label("Fun", systemImage: "party.popper.fill")
                 }
                 .tint(.pink)
+
+                Toggle(isOn: Binding(
+                    get: { item?.isOutdoor ?? false },
+                    set: { _ in try? service.toggleOutdoor(identifier: reminderID) }
+                )) {
+                    Label("Outdoor or Garage", systemImage: "tree.fill")
+                }
+                .tint(.green)
 
                 Button {
                     showFollowUpDate = true

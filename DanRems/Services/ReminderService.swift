@@ -38,7 +38,9 @@ final class ReminderService {
             points: StoryPoints.parse(from: reminder.notes),
             inProgress: inProgress,
             isFun: ReminderNotes.isFun(reminder.notes),
-            timing: ReminderNotes.timing(in: reminder.notes)
+            timing: ReminderNotes.timing(in: reminder.notes),
+            isOutdoor: ReminderNotes.isOutdoor(reminder.notes),
+            weekday: ReminderNotes.weekday(in: reminder.notes)
         )
     }
 
@@ -54,7 +56,48 @@ final class ReminderService {
             points: StoryPoints.parse(from: reminder.notes),
             inProgress: ReminderNotes.isInProgress(reminder.notes),
             isFun: !ReminderNotes.isFun(reminder.notes),
-            timing: ReminderNotes.timing(in: reminder.notes)
+            timing: ReminderNotes.timing(in: reminder.notes),
+            isOutdoor: ReminderNotes.isOutdoor(reminder.notes),
+            weekday: ReminderNotes.weekday(in: reminder.notes)
+        )
+        try eventStore.save(reminder, commit: true)
+        Task { await fetchReminders() }
+    }
+
+    /// Sets or clears the weekday a repeat should land on (1 = Sunday). The
+    /// current date is left alone: it takes effect the next time the reminder
+    /// is completed or marked not done.
+    func setWeekday(_ weekday: Int?, identifier: String) throws {
+        guard let reminder = eventStore.calendarItem(withIdentifier: identifier) as? EKReminder else {
+            throw ReminderError.notFound
+        }
+        reminder.notes = ReminderNotes.encode(
+            notes: reminder.notes,
+            points: StoryPoints.parse(from: reminder.notes),
+            inProgress: ReminderNotes.isInProgress(reminder.notes),
+            isFun: ReminderNotes.isFun(reminder.notes),
+            timing: ReminderNotes.timing(in: reminder.notes),
+            isOutdoor: ReminderNotes.isOutdoor(reminder.notes),
+            weekday: weekday
+        )
+        try eventStore.save(reminder, commit: true)
+        Task { await fetchReminders() }
+    }
+
+    /// Flips the `#outdoor` tag, which moves the reminder into or out of the
+    /// Outdoor section.
+    func toggleOutdoor(identifier: String) throws {
+        guard let reminder = eventStore.calendarItem(withIdentifier: identifier) as? EKReminder else {
+            throw ReminderError.notFound
+        }
+        reminder.notes = ReminderNotes.encode(
+            notes: reminder.notes,
+            points: StoryPoints.parse(from: reminder.notes),
+            inProgress: ReminderNotes.isInProgress(reminder.notes),
+            isFun: ReminderNotes.isFun(reminder.notes),
+            timing: ReminderNotes.timing(in: reminder.notes),
+            isOutdoor: !ReminderNotes.isOutdoor(reminder.notes),
+            weekday: ReminderNotes.weekday(in: reminder.notes)
         )
         try eventStore.save(reminder, commit: true)
         Task { await fetchReminders() }
@@ -76,7 +119,9 @@ final class ReminderService {
             points: StoryPoints.parse(from: reminder.notes),
             inProgress: ReminderNotes.isInProgress(reminder.notes),
             isFun: ReminderNotes.isFun(reminder.notes),
-            timing: timing
+            timing: timing,
+            isOutdoor: ReminderNotes.isOutdoor(reminder.notes),
+            weekday: ReminderNotes.weekday(in: reminder.notes)
         )
         try eventStore.save(reminder, commit: true)
         Task { await fetchReminders() }
@@ -124,13 +169,15 @@ final class ReminderService {
                 reminder.dueDateComponents = existing
             }
 
-            if edit.points != nil || edit.wip != nil || edit.fun != nil {
+            if edit.points != nil || edit.wip != nil || edit.fun != nil || edit.outdoor != nil {
                 reminder.notes = ReminderNotes.encode(
                     notes: reminder.notes,
                     points: edit.points ?? StoryPoints.parse(from: reminder.notes),
                     inProgress: edit.wip ?? ReminderNotes.isInProgress(reminder.notes),
                     isFun: edit.fun ?? ReminderNotes.isFun(reminder.notes),
-                    timing: ReminderNotes.timing(in: reminder.notes)
+                    timing: ReminderNotes.timing(in: reminder.notes),
+                    isOutdoor: edit.outdoor ?? ReminderNotes.isOutdoor(reminder.notes),
+                    weekday: ReminderNotes.weekday(in: reminder.notes)
                 )
             }
 
@@ -356,7 +403,7 @@ final class ReminderService {
             reminder.dueDateComponents = Calendar.current.dateComponents(components, from: dueDate)
         }
         reminder.notes = ReminderNotes.encode(
-            notes: notes, points: storyPoints, inProgress: false, isFun: false, timing: nil
+            notes: notes, points: storyPoints, inProgress: false, isFun: false, timing: nil, isOutdoor: false, weekday: nil
         )
         reminder.priority = priority
         if let recurrenceRule {
@@ -399,7 +446,9 @@ final class ReminderService {
             points: storyPoints,
             inProgress: ReminderNotes.isInProgress(reminder.notes),
             isFun: ReminderNotes.isFun(reminder.notes),
-            timing: ReminderNotes.timing(in: reminder.notes)
+            timing: ReminderNotes.timing(in: reminder.notes),
+            isOutdoor: ReminderNotes.isOutdoor(reminder.notes),
+            weekday: ReminderNotes.weekday(in: reminder.notes)
         )
         reminder.priority = priority
         if let existing = reminder.recurrenceRules {
@@ -461,7 +510,11 @@ final class ReminderService {
                     next = later
                     if next > endOfToday { break }
                 }
-                if next > endOfToday { nextDue = next }
+                if next > endOfToday {
+                    nextDue = ReminderNotes.snapping(
+                        next, toWeekday: ReminderNotes.weekday(in: reminder.notes), after: endOfToday
+                    )
+                }
             }
         }
 
@@ -529,7 +582,11 @@ final class ReminderService {
             if dueDateComps.calendar == nil { dueDateComps.calendar = Calendar.current }
             if let currentDue = dueDateComps.date {
                 let cal = Calendar.current
-                nextDueDate = Self.date(after: currentDue, by: rule)
+                nextDueDate = Self.date(after: currentDue, by: rule).map {
+                    ReminderNotes.snapping(
+                        $0, toWeekday: ReminderNotes.weekday(in: reminder.notes), after: Date().endOfDay
+                    )
+                }
                 if let nextDueDate {
                     var newComps = cal.dateComponents([.year, .month, .day], from: nextDueDate)
                     if comps.hour != nil { newComps.hour = cal.component(.hour, from: nextDueDate) }
@@ -613,7 +670,9 @@ final class ReminderService {
             points: StoryPoints.parse(from: reminder.notes),
             inProgress: false,
             isFun: ReminderNotes.isFun(reminder.notes),
-            timing: ReminderNotes.timing(in: reminder.notes)
+            timing: ReminderNotes.timing(in: reminder.notes),
+            isOutdoor: ReminderNotes.isOutdoor(reminder.notes),
+            weekday: ReminderNotes.weekday(in: reminder.notes)
         )
         try eventStore.save(followUp, commit: true)
 

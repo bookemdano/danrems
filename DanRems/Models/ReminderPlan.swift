@@ -18,6 +18,7 @@ struct ReminderPlan: Decodable, Sendable {
         let points: Double?
         let wip: Bool?
         let fun: Bool?
+        let outdoor: Bool?
         let list: String?
         let why: String?
     }

@@ -25,13 +25,14 @@ struct ResolvedPlan: Identifiable {
         var points: StoryPoints? = nil
         var wip: Bool? = nil
         var fun: Bool? = nil
+        var outdoor: Bool? = nil
         var list: EKCalendar? = nil
         var why: String? = nil
 
         var id: String { item.id }
 
         var isEmpty: Bool {
-            due == nil && points == nil && wip == nil && fun == nil && list == nil
+            due == nil && points == nil && wip == nil && fun == nil && outdoor == nil && list == nil
         }
 
         /// One line per change, for the preview.
@@ -54,6 +55,7 @@ struct ResolvedPlan: Identifiable {
             }
             if let wip { lines.append(wip ? "Mark in progress" : "Clear in progress") }
             if let fun { lines.append(fun ? "Mark fun" : "Clear fun") }
+            if let outdoor { lines.append(outdoor ? "Mark outdoor" : "Clear outdoor") }
             if let list { lines.append("List → \(list.title)") }
             return lines
         }
@@ -165,6 +167,10 @@ struct ResolvedPlan: Identifiable {
 
         if let fun = change.fun, fun != item.isFun {
             if let existing = edit.fun, existing != fun { clash("fun") } else { edit.fun = fun }
+        }
+
+        if let outdoor = change.outdoor, outdoor != item.isOutdoor {
+            if let existing = edit.outdoor, existing != outdoor { clash("outdoor") } else { edit.outdoor = outdoor }
         }
 
         if let name = change.list?.trimmedNonEmpty {
