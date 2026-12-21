@@ -85,6 +85,11 @@ struct ReminderItem: Identifiable, Hashable, Sendable {
         ReminderNotes.isOutdoor(notes)
     }
 
+    /// Tagged `#safety`: nagged until done, see `ReminderNotifications`.
+    var isSafety: Bool {
+        ReminderNotes.isSafety(notes)
+    }
+
     /// The turns this reminder cycles through, next one first. Empty for
     /// most reminders.
     var rotation: [String] {

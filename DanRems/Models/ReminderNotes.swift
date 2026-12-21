@@ -13,6 +13,9 @@ import Foundation
 ///   - `#flex` / `#dated` — overrides the guess at whether this can be done
 ///     any time or belongs to its day, see `ReminderItem.isFlexible`
 ///   - `#outdoor` — outside or garage work, kept in its own section
+///   - `#safety` — nagged morning and evening until done, whatever its
+///     priority, see `ReminderNotifications`. Left in the notes as typed
+///     rather than gathered by `encode`, so it survives every edit
 ///   - `#onsat` (`#onsun` … `#onsat`) — the weekday a repeat should land on
 ///   - `#rot a | b` — the turns a repeating reminder cycles through, the
 ///     next one first
@@ -48,6 +51,8 @@ enum ReminderNotes {
     private static var flexPattern: Regex<Substring> { /(?i)#flex\b/ }
 
     private static var outdoorPattern: Regex<Substring> { /(?i)#outdoor\b/ }
+
+    private static var safetyPattern: Regex<Substring> { /(?i)#safety\b/ }
 
     /// `#onmon` … `#onsun`.
     private static var weekdayPattern: Regex<(Substring, Substring)> { /(?i)#on(sun|mon|tue|wed|thu|fri|sat)\b/ }
@@ -90,6 +95,11 @@ enum ReminderNotes {
     static func isOutdoor(_ notes: String?) -> Bool {
         guard let notes else { return false }
         return notes.firstMatch(of: outdoorPattern) != nil
+    }
+
+    static func isSafety(_ notes: String?) -> Bool {
+        guard let notes else { return false }
+        return notes.firstMatch(of: safetyPattern) != nil
     }
 
     /// The `Calendar` weekday (1 = Sunday) a repeat should land on, if set.
