@@ -257,7 +257,7 @@ final class ItemStore {
             let reply = try decoder.decode(SyncReply.self, from: data)
             merge(reply.items, into: &items, skipping: dirtyItems)
             merge(reply.completions, into: &completions, skipping: dirtyCompletions)
-            since = reply.now
+            since = Self.cursor(from: reply.now)
             lastSync = .now
             syncError = nil
             persist()
@@ -268,6 +268,14 @@ final class ItemStore {
             persist()
             return false
         }
+    }
+
+    /// Where the next pull starts: a little before the server's clock at this one. The server stamps a
+    /// row with the time its save began, so a save still in flight during this pull would be stamped
+    /// earlier than `now`, be missed here, and never be asked for again. Getting a row twice is harmless.
+    private static func cursor(from now: String) -> String {
+        guard let at = Stamp.time(now) else { return now }
+        return Stamp.time(at.addingTimeInterval(-10))
     }
 
     private func merge<Row: Identifiable>(_ rows: [Row], into list: inout [Row], skipping dirty: Set<String>) where Row.ID == String {
