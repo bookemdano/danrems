@@ -183,6 +183,7 @@ struct HomeView: View {
         } else if let last = store.lastSync {
             parts.append("Synced \(last.formatted(date: .omitted, time: .shortened))")
         }
+        if store.unreadRows > 0 { parts.append("\(store.unreadRows) rows need a newer DanRems") }
         if store.unsentCount > 0 { parts.append("\(store.unsentCount) changes waiting to send") }
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
         parts.append("v\(version)")

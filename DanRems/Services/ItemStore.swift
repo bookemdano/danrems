@@ -21,6 +21,8 @@ final class ItemStore {
     private(set) var lastSync: Date?
     /// Why the last sync failed, or nil when it worked.
     private(set) var syncError: String?
+    /// Rows in the last pull this build couldn't read (a kind or value newer than it knows).
+    private(set) var unreadRows = 0
     /// The last completion, kept so it can be undone.
     private(set) var undo: Undo?
 
@@ -45,12 +47,7 @@ final class ItemStore {
         /// Optional: a file from an older build has no such key, and a missing key that isn't optional
         /// fails the whole decode, which would empty the store.
         var bases: [String: Item]?
-    }
-
-    private struct SyncReply: Decodable {
-        let now: String
-        let items: [Item]
-        let completions: [Completion]
+        var extras: [String: String]?
     }
 
     private struct Push: Encodable {
@@ -77,6 +74,20 @@ final class ItemStore {
     private var dirtyCompletions: Set<String> = []
     /// Each unsent item as the server last had it, so a pull can tell which fields were changed here.
     private var bases: [String: Item] = [:]
+    /// By row id: the columns the server sent that this build doesn't know, as JSON text. They go back
+    /// with the row, because the server replaces whole rows and a column left out is set to nothing.
+    private var extras: [String: String] = [:]
+
+    /// The column names this build reads, taken from the structs so a new property can't be forgotten.
+    private static let itemColumns = columns(of: Item())
+    private static let completionColumns = columns(of: Completion(itemId: "", doneAt: ""))
+
+    private static func columns(of row: Any) -> Set<String> {
+        let names = Mirror(reflecting: row).children.compactMap(\.label)
+            .map { $0.replacing(/[A-Z]/) { "_" + $0.output.lowercased() } }
+        // The server keeps these two itself; devices neither read nor send them.
+        return Set(names).union(["created_at", "updated_at"])
+    }
     /// Chores swapped out of today's list, and the day that was.
     private var swapped: Set<String> = []
     private var swappedDay = ""
@@ -99,6 +110,7 @@ final class ItemStore {
             dirtyItems = saved.dirtyItems
             dirtyCompletions = saved.dirtyCompletions
             bases = saved.bases ?? [:]
+            extras = saved.extras ?? [:]
             swapped = saved.swapped
             swappedDay = saved.swappedDay
         }
@@ -230,7 +242,7 @@ final class ItemStore {
 
     private func persist() {
         let saved = Saved(items: items, completions: completions, since: since, dirtyItems: dirtyItems,
-                          dirtyCompletions: dirtyCompletions, swapped: swapped, swappedDay: swappedDay, bases: bases)
+                          dirtyCompletions: dirtyCompletions, swapped: swapped, swappedDay: swappedDay, bases: bases, extras: extras)
         if let data = try? JSONEncoder().encode(saved) {
             try? data.write(to: file, options: .atomic)
         }
@@ -287,12 +299,43 @@ final class ItemStore {
         // "+" in a time zone offset would arrive as a space unless everything is escaped.
         let query = since?.addingPercentEncoding(withAllowedCharacters: .alphanumerics).map { "?since=\($0)" } ?? ""
         let data = try await Self.fetch(URLRequest(url: URL(string: Self.server + "/api/sync" + query)!))
+        guard let reply = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let now = reply["now"] as? String,
+              let itemRows = reply["items"] as? [[String: Any]],
+              let completionRows = reply["completions"] as? [[String: Any]] else {
+            throw URLError(.cannotParseResponse)
+        }
+        let (pulledItems, unreadItems): ([Item], Int) = read(itemRows, known: Self.itemColumns)
+        let (pulledCompletions, unreadCompletions): ([Completion], Int) = read(completionRows, known: Self.completionColumns)
+        mergeItems(pulledItems)
+        merge(pulledCompletions, into: &completions, skipping: dirtyCompletions)
+        unreadRows = unreadItems + unreadCompletions
+        // With a row left unread the cursor stays put, so the row is asked for again and arrives once
+        // a build that can read it is installed.
+        if unreadRows == 0 { since = Self.cursor(from: now) }
+    }
+
+    /// Decodes the rows one by one. The reply used to be decoded in one piece, so a single row with a
+    /// kind this build doesn't know (as `body` once was) failed every pull, and the device stopped
+    /// syncing until it was updated. Such a row is now skipped and counted.
+    private func read<Row: Decodable & Identifiable>(_ objects: [[String: Any]], known: Set<String>) -> ([Row], Int)
+    where Row.ID == String {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
-        let reply = try decoder.decode(SyncReply.self, from: data)
-        mergeItems(reply.items)
-        merge(reply.completions, into: &completions, skipping: dirtyCompletions)
-        since = Self.cursor(from: reply.now)
+        var rows: [Row] = []
+        var unread = 0
+        for object in objects {
+            guard let data = try? JSONSerialization.data(withJSONObject: object),
+                  let row = try? decoder.decode(Row.self, from: data) else {
+                unread += 1
+                continue
+            }
+            rows.append(row)
+            let unknown = object.filter { !known.contains($0.key) }
+            extras[row.id] = unknown.isEmpty ? nil
+                : (try? JSONSerialization.data(withJSONObject: unknown)).flatMap { String(data: $0, encoding: .utf8) }
+        }
+        return (rows, unread)
     }
 
     /// Sends every unsent row in one request. The server saves a push all or nothing, so one row it
@@ -324,7 +367,7 @@ final class ItemStore {
         var request = URLRequest(url: URL(string: Self.server + "/api/push")!)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try encoder.encode(Push(items: sendItems, completions: sendCompletions))
+        request.httpBody = withExtras(try encoder.encode(Push(items: sendItems, completions: sendCompletions)))
         _ = try await Self.fetch(request)
         // Only what went as sent is clean: a row changed again while this was in flight stays dirty,
         // and what was sent is now what the server has.
@@ -339,6 +382,24 @@ final class ItemStore {
         for sent in sendCompletions where completions.first(where: { $0.id == sent.id }) == sent {
             dirtyCompletions.remove(sent.id)
         }
+    }
+
+    /// Adds back the columns this build doesn't know (`extras`) to the rows of a push.
+    private func withExtras(_ body: Data) -> Data {
+        guard !extras.isEmpty, var root = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] else { return body }
+        var added = false
+        for part in ["items", "completions"] {
+            guard var rows = root[part] as? [[String: Any]] else { continue }
+            for at in rows.indices {
+                guard let id = rows[at]["id"] as? String, let text = extras[id],
+                      let extra = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] else { continue }
+                rows[at].merge(extra) { mine, _ in mine }
+                added = true
+            }
+            root[part] = rows
+        }
+        guard added, let data = try? JSONSerialization.data(withJSONObject: root) else { return body }
+        return data
     }
 
     /// Pulled items replace the local copies, except one with unsent changes: its changed fields are
