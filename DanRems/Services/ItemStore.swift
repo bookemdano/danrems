@@ -60,6 +60,8 @@ final class ItemStore {
     /// Chores swapped out of today's list, and the day that was.
     private var swapped: Set<String> = []
     private var swappedDay = ""
+    /// A sync was asked for while one was running, so what changed since it began still has to go.
+    private var syncAgain = false
 
     private let file: URL = {
         let dir = URL.applicationSupportDirectory.appending(path: "DanRems", directoryHint: .isDirectory)
@@ -210,9 +212,25 @@ final class ItemStore {
 
     /// Sends what changed here, then pulls what changed there.
     func sync() async {
-        guard !isSyncing else { return }
+        // A change made mid-sync used to wait for the next change or app open: it is picked up by
+        // another pass instead.
+        guard !isSyncing else {
+            syncAgain = true
+            return
+        }
         isSyncing = true
         defer { isSyncing = false }
+        // Capped, and stopped by a failure, so a server that is down or a row that never goes clean
+        // can't keep it spinning.
+        for _ in 0..<5 {
+            syncAgain = false
+            guard await syncOnce(), syncAgain else { break }
+        }
+        syncAgain = false
+    }
+
+    /// One push and pull. False when it failed.
+    private func syncOnce() async -> Bool {
         do {
             let sendItems = items.filter { dirtyItems.contains($0.id) }
             let sendCompletions = completions.filter { dirtyCompletions.contains($0.id) }
@@ -244,9 +262,11 @@ final class ItemStore {
             syncError = nil
             persist()
             ItemNotifications.reschedule(for: items)
+            return true
         } catch {
             syncError = error.localizedDescription
             persist()
+            return false
         }
     }
 
