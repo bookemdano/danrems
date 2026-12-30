@@ -58,6 +58,19 @@ final class ItemStore {
         let completions: [Completion]
     }
 
+    private enum SyncFailure: LocalizedError {
+        /// The server answered, but not with 200.
+        case status(Int)
+        case refused(Int, of: Int)
+
+        var errorDescription: String? {
+            switch self {
+            case .status(let code): "the server answered \(code)"
+            case .refused(let count, let total): "the server refused \(count) of \(total) changes"
+            }
+        }
+    }
+
     /// The server's clock at the last pull; sent back as-is to ask for what changed since.
     private var since: String?
     private var dirtyItems: Set<String> = []
@@ -282,10 +295,30 @@ final class ItemStore {
         since = Self.cursor(from: reply.now)
     }
 
+    /// Sends every unsent row in one request. The server saves a push all or nothing, so one row it
+    /// refuses (a value Postgres won't take) used to hold back every other change for good: when the
+    /// whole push is refused, the rows go one at a time and only the refused ones stay unsent.
     private func push() async throws {
         let sendItems = items.filter { dirtyItems.contains($0.id) }
         let sendCompletions = completions.filter { dirtyCompletions.contains($0.id) }
-        guard !sendItems.isEmpty || !sendCompletions.isEmpty else { return }
+        let total = sendItems.count + sendCompletions.count
+        guard total > 0 else { return }
+        do {
+            try await send(sendItems, sendCompletions)
+        } catch SyncFailure.status(let code) where (code == 400 || code == 500) && total > 1 {
+            var refused = 0
+            // Items first: a completion points at its item.
+            for item in sendItems {
+                do { try await send([item], []) } catch SyncFailure.status { refused += 1 }
+            }
+            for completion in sendCompletions {
+                do { try await send([], [completion]) } catch SyncFailure.status { refused += 1 }
+            }
+            if refused > 0 { throw SyncFailure.refused(refused, of: total) }
+        }
+    }
+
+    private func send(_ sendItems: [Item], _ sendCompletions: [Completion]) async throws {
         let encoder = JSONEncoder()
         encoder.keyEncodingStrategy = .convertToSnakeCase
         var request = URLRequest(url: URL(string: Self.server + "/api/push")!)
@@ -363,7 +396,7 @@ final class ItemStore {
         request.cachePolicy = .reloadIgnoringLocalCacheData
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-            throw URLError(.badServerResponse)
+            throw (response as? HTTPURLResponse).map { SyncFailure.status($0.statusCode) } ?? URLError(.badServerResponse)
         }
         return data
     }
