@@ -8,6 +8,9 @@ struct ItemEditView: View {
     @State var item: Item
     let isNew: Bool
 
+    /// The row as it was when the sheet opened, to tell what was changed here from what a sync changed
+    /// underneath the sheet.
+    @State private var opened: Item?
     @State private var pointsText = ""
     /// The questions being edited, each with its own id: rows bound by position can read a position
     /// that is gone when a question is deleted while its field has focus.
@@ -158,6 +161,7 @@ struct ItemEditView: View {
                 }
             }
             .onAppear {
+                if opened == nil { opened = item }
                 pointsText = item.points.map(HomeView.number) ?? ""
                 questions = item.questions.map { QuestionLine(text: $0) }
             }
@@ -206,6 +210,11 @@ struct ItemEditView: View {
         if item.seasonFrom == nil || item.seasonTo == nil {
             item.seasonFrom = nil
             item.seasonTo = nil
+        }
+        // A sync may have brought a newer row while the sheet was open: put only what was changed here
+        // on top of it, instead of writing the sheet's old copy over it.
+        if !isNew, let opened, let current = store.item(item.id), current != opened {
+            item = Item.merging(item, base: opened, onto: current)
         }
         store.save(item)
     }

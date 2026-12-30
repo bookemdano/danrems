@@ -264,6 +264,32 @@ extension Item {
         return done
     }
 
+    /// `mine` laid over `theirs`, field by field: only the fields that differ between `base` (the row
+    /// `mine` started from) and `mine` are taken from `mine`; the rest stay as `theirs` has them. This is
+    /// how an edit made on an old copy is kept without undoing what another device did to the same row
+    /// in the meantime (writing the whole old copy back put a finished item back to due).
+    static func merging(_ mine: Item, base: Item, onto theirs: Item) -> Item {
+        guard let m = fields(of: mine), let b = fields(of: base), var out = fields(of: theirs) else { return mine }
+        for key in Set(m.keys).union(b.keys) where m[key] != b[key] {
+            out[key] = m[key]
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: out),
+              var merged = try? JSONDecoder().decode(Item.self, from: data) else { return mine }
+        // Done (or un-done) elsewhere since `base`, and not here: that decides the next date, so a
+        // date picked here against the old schedule doesn't put it back.
+        if mine.lastDone == base.lastDone, Stamp.time(theirs.lastDone) != Stamp.time(base.lastDone) {
+            merged.due = theirs.due
+            merged.doneAt = theirs.doneAt
+        }
+        return merged
+    }
+
+    /// The row as JSON values, so fields can be compared and copied without naming each one.
+    private static func fields(of item: Item) -> [String: NSObject]? {
+        guard let data = try? JSONEncoder().encode(item) else { return nil }
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: NSObject]
+    }
+
     /// `date` moved to the nearest `weekday`, at most three days either way, and never on or before `earliest`.
     static func snapping(_ date: Date, toWeekday weekday: Int?, after earliest: Date) -> Date {
         guard let weekday, (1...7).contains(weekday) else { return date }
