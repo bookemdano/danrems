@@ -1,0 +1,317 @@
+import Foundation
+import Observation
+import UserNotifications
+
+/// DanRems' own store: every item and completion, kept in a file on the
+/// device and synced with the home server (schema `danrems` in Postgres).
+///
+/// The server is reachable only at home or over Tailscale, so the app never
+/// waits on it: every change is made locally, marked dirty, and sent when a
+/// sync gets through. The server replaces whole rows and the last write wins.
+@MainActor
+@Observable
+final class ItemStore {
+    static let server = "https://home.webuyhairandteeth.com/danrems"
+
+    private(set) var items: [Item] = []
+    private(set) var completions: [Completion] = []
+    private(set) var isSyncing = false
+    private(set) var lastSync: Date?
+    /// Why the last sync failed, or nil when it worked.
+    private(set) var syncError: String?
+    /// The last completion, kept so it can be undone.
+    private(set) var undo: Undo?
+
+    /// Points of chores offered each day.
+    var budget: Double {
+        didSet { UserDefaults.standard.set(budget, forKey: "budget") }
+    }
+
+    struct Undo {
+        let before: Item
+        let completionID: String
+    }
+
+    private struct Saved: Codable {
+        var items: [Item] = []
+        var completions: [Completion] = []
+        var since: String?
+        var dirtyItems: Set<String> = []
+        var dirtyCompletions: Set<String> = []
+        var swapped: Set<String> = []
+        var swappedDay: String = ""
+    }
+
+    private struct SyncReply: Decodable {
+        let now: String
+        let items: [Item]
+        let completions: [Completion]
+    }
+
+    private struct Push: Encodable {
+        let items: [Item]
+        let completions: [Completion]
+    }
+
+    /// The server's clock at the last pull; sent back as-is to ask for what changed since.
+    private var since: String?
+    private var dirtyItems: Set<String> = []
+    private var dirtyCompletions: Set<String> = []
+    /// Chores swapped out of today's list, and the day that was.
+    private var swapped: Set<String> = []
+    private var swappedDay = ""
+
+    private let file: URL = {
+        let dir = URL.applicationSupportDirectory.appending(path: "DanRems", directoryHint: .isDirectory)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appending(path: "store.json")
+    }()
+
+    init() {
+        let stored = UserDefaults.standard.double(forKey: "budget")
+        budget = stored > 0 ? stored : 5
+        if let data = try? Data(contentsOf: file), let saved = try? JSONDecoder().decode(Saved.self, from: data) {
+            items = saved.items
+            completions = saved.completions
+            since = saved.since
+            dirtyItems = saved.dirtyItems
+            dirtyCompletions = saved.dirtyCompletions
+            swapped = saved.swapped
+            swappedDay = saved.swappedDay
+        }
+    }
+
+    // MARK: - Reading
+
+    var live: [Item] { items.filter(\.isLive) }
+
+    func item(_ id: String) -> Item? { items.first { $0.id == id } }
+
+    /// Newest first.
+    func history(of id: String) -> [Completion] {
+        completions.filter { $0.itemId == id && $0.deletedAt == nil }.sorted { $0.doneAt > $1.doneAt }
+    }
+
+    var unsentCount: Int { dirtyItems.count + dirtyCompletions.count }
+
+    /// Points of cleaning done today, which come out of the day's budget.
+    var chorePointsDoneToday: Double {
+        let today = Stamp.today
+        return completions.reduce(0) { sum, done in
+            guard done.deletedAt == nil, let at = Stamp.time(done.doneAt), at >= today,
+                  let item = item(done.itemId), item.kind == .cleaning else { return sum }
+            return sum + item.cost
+        }
+    }
+
+    /// Today's chores: the stalest cleaning, up to what is left of the budget.
+    /// A chore swapped out stays out for the day and the next stalest takes its place.
+    func todaysChores(from chores: [Item]) -> [Item] {
+        var left = budget - chorePointsDoneToday
+        var picked: [Item] = []
+        let out = swappedDay == Stamp.day(.now) ? swapped : []
+        for chore in chores where !out.contains(chore.id) {
+            guard left > 0 else { break }
+            // A big chore that doesn't fit is passed over, unless nothing else has been picked.
+            if chore.cost <= left || picked.isEmpty {
+                picked.append(chore)
+                left -= chore.cost
+            }
+        }
+        return picked
+    }
+
+    // MARK: - Changing
+
+    func save(_ item: Item) {
+        if let index = items.firstIndex(where: { $0.id == item.id }) {
+            guard items[index] != item else { return }
+            items[index] = item
+        } else {
+            items.append(item)
+        }
+        dirtyItems.insert(item.id)
+        changed()
+    }
+
+    func complete(_ id: String, answers: String? = nil) {
+        guard let index = items.firstIndex(where: { $0.id == id }) else { return }
+        let before = items[index]
+        var done = items[index].complete()
+        done.answers = answers
+        completions.append(done)
+        dirtyItems.insert(id)
+        dirtyCompletions.insert(done.id)
+        undo = Undo(before: before, completionID: done.id)
+        changed()
+    }
+
+    /// Takes back the last completion: the item returns as it was and the completion is tombstoned.
+    func undoLast() {
+        guard let undo else { return }
+        self.undo = nil
+        if let index = completions.firstIndex(where: { $0.id == undo.completionID }) {
+            completions[index].deletedAt = Stamp.time(.now)
+            dirtyCompletions.insert(undo.completionID)
+        }
+        save(undo.before)
+        changed()
+    }
+
+    func clearUndo() { undo = nil }
+
+    func moveDue(_ id: String, to day: Date) {
+        guard var item = item(id) else { return }
+        item.due = Stamp.day(day)
+        save(item)
+    }
+
+    /// A repeating item that won't come round again.
+    func stop(_ id: String) {
+        guard var item = item(id) else { return }
+        item.stoppedAt = Stamp.time(.now)
+        save(item)
+    }
+
+    /// Deletes are tombstones, so the other devices hear of them.
+    func delete(_ id: String) {
+        guard var item = item(id) else { return }
+        item.deletedAt = Stamp.time(.now)
+        save(item)
+    }
+
+    func swapOut(_ id: String) {
+        let today = Stamp.day(.now)
+        if swappedDay != today {
+            swapped = []
+            swappedDay = today
+        }
+        swapped.insert(id)
+        persist()
+    }
+
+    private func changed() {
+        persist()
+        ItemNotifications.reschedule(for: items)
+        Task { await sync() }
+    }
+
+    private func persist() {
+        let saved = Saved(items: items, completions: completions, since: since, dirtyItems: dirtyItems,
+                          dirtyCompletions: dirtyCompletions, swapped: swapped, swappedDay: swappedDay)
+        if let data = try? JSONEncoder().encode(saved) {
+            try? data.write(to: file, options: .atomic)
+        }
+    }
+
+    // MARK: - Sync
+
+    /// Sends what changed here, then pulls what changed there.
+    func sync() async {
+        guard !isSyncing else { return }
+        isSyncing = true
+        defer { isSyncing = false }
+        do {
+            let sendItems = items.filter { dirtyItems.contains($0.id) }
+            let sendCompletions = completions.filter { dirtyCompletions.contains($0.id) }
+            if !sendItems.isEmpty || !sendCompletions.isEmpty {
+                let encoder = JSONEncoder()
+                encoder.keyEncodingStrategy = .convertToSnakeCase
+                var request = URLRequest(url: URL(string: Self.server + "/api/push")!)
+                request.httpMethod = "POST"
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                request.httpBody = try encoder.encode(Push(items: sendItems, completions: sendCompletions))
+                _ = try await Self.fetch(request)
+                // Only what went as sent is clean: a row changed again while this was in flight stays dirty.
+                for sent in sendItems where item(sent.id) == sent { dirtyItems.remove(sent.id) }
+                for sent in sendCompletions where completions.first(where: { $0.id == sent.id }) == sent {
+                    dirtyCompletions.remove(sent.id)
+                }
+            }
+
+            // "+" in a time zone offset would arrive as a space unless everything is escaped.
+            let query = since?.addingPercentEncoding(withAllowedCharacters: .alphanumerics).map { "?since=\($0)" } ?? ""
+            let data = try await Self.fetch(URLRequest(url: URL(string: Self.server + "/api/sync" + query)!))
+            let decoder = JSONDecoder()
+            decoder.keyDecodingStrategy = .convertFromSnakeCase
+            let reply = try decoder.decode(SyncReply.self, from: data)
+            merge(reply.items, into: &items, skipping: dirtyItems)
+            merge(reply.completions, into: &completions, skipping: dirtyCompletions)
+            since = reply.now
+            lastSync = .now
+            syncError = nil
+            persist()
+            ItemNotifications.reschedule(for: items)
+        } catch {
+            syncError = error.localizedDescription
+            persist()
+        }
+    }
+
+    private func merge<Row: Identifiable>(_ rows: [Row], into list: inout [Row], skipping dirty: Set<String>) where Row.ID == String {
+        guard !rows.isEmpty else { return }
+        var index = Dictionary(uniqueKeysWithValues: list.enumerated().map { ($1.id, $0) })
+        for row in rows where !dirty.contains(row.id) {
+            if let at = index[row.id] {
+                list[at] = row
+            } else {
+                index[row.id] = list.count
+                list.append(row)
+            }
+        }
+    }
+
+    private nonisolated static func fetch(_ request: URLRequest) async throws -> Data {
+        var request = request
+        request.timeoutInterval = 20
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+            throw URLError(.badServerResponse)
+        }
+        return data
+    }
+}
+
+/// Nudges for what can't slide: each morning and evening for a week ahead,
+/// naming the must-dos that will be due by then. Booked ahead because the app
+/// isn't running when they fire, and rebuilt on every change.
+enum ItemNotifications {
+    private static let prefix = "danrems.must."
+    static let hours = [9, 19]
+
+    static func reschedule(for items: [Item]) {
+        let cal = Calendar.current
+        // Plain values, built into requests inside the task: a request can't cross into it.
+        var plans: [(id: String, title: String, body: String, when: DateComponents)] = []
+        for offset in 0..<7 {
+            guard let day = cal.date(byAdding: .day, value: offset, to: Stamp.today) else { continue }
+            let titles = items.filter { $0.standing(on: day) == .mustDo }.map(\.title).sorted()
+            guard !titles.isEmpty else { continue }
+            for hour in hours {
+                guard let at = cal.date(bySettingHour: hour, minute: 0, second: 0, of: day), at > .now else { continue }
+                plans.append((
+                    id: "\(prefix)\(Stamp.day(day)).\(hour)",
+                    title: titles.count == 1 ? "Must do" : "\(titles.count) must-dos",
+                    body: titles.prefix(6).joined(separator: ", ") + (titles.count > 6 ? ", and more" : ""),
+                    when: cal.dateComponents([.year, .month, .day, .hour, .minute], from: at)))
+            }
+        }
+        let booked = plans
+        Task {
+            let center = UNUserNotificationCenter.current()
+            _ = try? await center.requestAuthorization(options: [.alert, .sound])
+            let old = await center.pendingNotificationRequests().map(\.identifier).filter { $0.hasPrefix(prefix) }
+            center.removePendingNotificationRequests(withIdentifiers: old)
+            for plan in booked {
+                let content = UNMutableNotificationContent()
+                content.title = plan.title
+                content.body = plan.body
+                content.sound = .default
+                try? await center.add(UNNotificationRequest(
+                    identifier: plan.id, content: content,
+                    trigger: UNCalendarNotificationTrigger(dateMatching: plan.when, repeats: false)))
+            }
+        }
+    }
+}

@@ -772,3 +772,196 @@ enum ReminderError: LocalizedError {
         }
     }
 }
+
+// MARK: - Leaving Apple Reminders
+
+/// First step of moving DanRems off Apple Reminders and onto its own store.
+/// A reminder is "archived" by writing its schedule into its notes, stripping
+/// the date, repeat and alarms so Apple stops counting it, and moving it to
+/// the `archiveListName` list. Nothing is deleted, and `backupAll` saves every
+/// field first so a script can put things back or load them into the new store.
+extension ReminderService {
+    nonisolated static let archiveListName = "Archive Reminders"
+    /// Starts the line `archive` adds to the notes:
+    /// `#was due 2026-12-20 09:00; every 3 months; list Reminders`.
+    nonisolated static let archiveTag = "#was"
+
+    /// Writes every reminder, open and completed, to a JSON file in the app's
+    /// Documents folder with its raw notes (tags included) and full repeat
+    /// rules — more than the synced CSV keeps.
+    func backupAll() async throws -> (url: URL, count: Int) {
+        let store = eventStore
+        let predicate = store.predicateForReminders(in: nil)
+        let wrapped = await withCheckedContinuation { (continuation: CheckedContinuation<UncheckedSendableReminders, Never>) in
+            store.fetchReminders(matching: predicate) { reminders in
+                continuation.resume(returning: UncheckedSendableReminders(reminders: reminders ?? []))
+            }
+        }
+        let iso = ISO8601DateFormatter()
+        let rows: [[String: Any]] = wrapped.reminders.map { r in
+            var row: [String: Any] = [
+                "id": r.calendarItemIdentifier,
+                "externalId": r.calendarItemExternalIdentifier ?? "",
+                "list": r.calendar?.title ?? "",
+                "title": r.title ?? "",
+                "notes": r.notes ?? "",
+                "priority": r.priority,
+                "completed": r.isCompleted,
+            ]
+            if let d = r.completionDate { row["completionDate"] = iso.string(from: d) }
+            if let d = r.creationDate { row["creationDate"] = iso.string(from: d) }
+            if let d = r.lastModifiedDate { row["lastModifiedDate"] = iso.string(from: d) }
+            if let c = r.dueDateComponents { row["due"] = Self.text(for: c) }
+            if let c = r.startDateComponents { row["start"] = Self.text(for: c) }
+            if let u = r.url { row["url"] = u.absoluteString }
+            row["recurrence"] = (r.recurrenceRules ?? []).map { rule -> [String: Any] in
+                var out: [String: Any] = [
+                    "frequency": Self.unit(for: rule.frequency),
+                    "interval": rule.interval,
+                    "text": Self.text(for: rule),
+                ]
+                if let days = rule.daysOfTheWeek { out["daysOfTheWeek"] = days.map { ["weekday": $0.dayOfTheWeek.rawValue, "week": $0.weekNumber] } }
+                if let days = rule.daysOfTheMonth { out["daysOfTheMonth"] = days }
+                if let months = rule.monthsOfTheYear { out["monthsOfTheYear"] = months }
+                if let end = rule.recurrenceEnd {
+                    if let d = end.endDate { out["endDate"] = iso.string(from: d) }
+                    if end.occurrenceCount > 0 { out["occurrenceCount"] = end.occurrenceCount }
+                }
+                return out
+            }
+            row["alarms"] = (r.alarms ?? []).map { alarm -> [String: Any] in
+                var out: [String: Any] = ["relativeOffset": alarm.relativeOffset]
+                if let d = alarm.absoluteDate { out["absoluteDate"] = iso.string(from: d) }
+                return out
+            }
+            return row
+        }
+        let data = try JSONSerialization.data(withJSONObject: rows, options: [.prettyPrinted, .sortedKeys])
+        let stamp = DateFormatter()
+        stamp.dateFormat = "yyyyMMdd-HHmmss"
+        let folder = try FileManager.default.url(for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        let url = folder.appendingPathComponent("DanRems backup \(stamp.string(from: Date())).json")
+        try data.write(to: url, options: .atomic)
+        return (url, rows.count)
+    }
+
+    /// Archives one open reminder. Throws rather than skipping, so a test on a
+    /// single reminder says why nothing happened.
+    func archive(identifier: String) throws {
+        guard let reminder = eventStore.calendarItem(withIdentifier: identifier) as? EKReminder else {
+            throw ReminderError.notFound
+        }
+        try strip(reminder, into: try archiveCalendar())
+        try eventStore.commit()
+        Task { await fetchReminders() }
+    }
+
+    /// Archives every open reminder that has a due date. Returns how many it
+    /// archived and the ones it couldn't.
+    ///
+    /// Each reminder is saved on its own. Doing them all in one commit was
+    /// tried first and failed whole (2026-12-23), with no way to tell which
+    /// reminder was at fault. One that can't be moved to the archive list — a
+    /// list in another account can refuse — is stripped where it is instead.
+    /// Failures are also written to "DanRems archive log.txt" in Documents.
+    func archiveAllOpen() async throws -> (archived: Int, failures: [String]) {
+        let store = eventStore
+        let predicate = store.predicateForIncompleteReminders(withDueDateStarting: nil, ending: nil, calendars: nil)
+        let wrapped = await withCheckedContinuation { (continuation: CheckedContinuation<UncheckedSendableReminders, Never>) in
+            store.fetchReminders(matching: predicate) { reminders in
+                continuation.resume(returning: UncheckedSendableReminders(reminders: reminders ?? []))
+            }
+        }
+        let archive = try archiveCalendar()
+        var archived = 0
+        var failures: [String] = []
+        // Only dated ones: undated reminders are shopping lists and the
+        // like (Walmart, Hardware Store, Dad's List), which stay in Apple
+        // Reminders and have nothing to strip.
+        for reminder in wrapped.reminders
+        where reminder.dueDateComponents != nil && reminder.calendar?.calendarIdentifier != archive.calendarIdentifier {
+            let name = "\(reminder.calendar?.title ?? "?") / \(reminder.title ?? "?")"
+            do {
+                try strip(reminder, into: archive)
+                try eventStore.commit()
+                archived += 1
+            } catch let moveError {
+                eventStore.reset()
+                guard let again = eventStore.calendarItem(withIdentifier: reminder.calendarItemIdentifier) as? EKReminder else {
+                    failures.append("\(name): \(moveError.localizedDescription)")
+                    continue
+                }
+                do {
+                    try strip(again, into: nil)
+                    try eventStore.commit()
+                    archived += 1
+                    failures.append("\(name): stripped but left in its list (\(moveError.localizedDescription))")
+                } catch {
+                    eventStore.reset()
+                    failures.append("\(name): \(moveError.localizedDescription) / in place: \(error.localizedDescription)")
+                }
+            }
+        }
+        if !failures.isEmpty, let folder = try? FileManager.default.url(for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: true) {
+            try? failures.joined(separator: "\n").write(to: folder.appendingPathComponent("DanRems archive log.txt"), atomically: true, encoding: .utf8)
+        }
+        await fetchReminders()
+        return (archived, failures)
+    }
+
+    private func archiveCalendar() throws -> EKCalendar {
+        if let existing = eventStore.calendars(for: .reminder).first(where: { $0.title == Self.archiveListName }) {
+            return existing
+        }
+        let calendar = EKCalendar(for: .reminder, eventStore: eventStore)
+        calendar.title = Self.archiveListName
+        // Same account as the everyday list, so it syncs to the other devices.
+        calendar.source = eventStore.defaultCalendarForNewReminders()?.source
+        try eventStore.saveCalendar(calendar, commit: true)
+        loadCalendars()
+        return calendar
+    }
+
+    /// Saves without committing; the caller commits.
+    private func strip(_ reminder: EKReminder, into archive: EKCalendar?) throws {
+        var parts: [String] = []
+        if let due = reminder.dueDateComponents { parts.append("due \(Self.text(for: due))") }
+        for rule in reminder.recurrenceRules ?? [] { parts.append(Self.text(for: rule)) }
+        parts.append("list \(reminder.calendar?.title ?? "")")
+        if reminder.priority != 0 { parts.append("priority \(reminder.priority)") }
+        let line = "\(Self.archiveTag) " + parts.joined(separator: "; ")
+        let notes = reminder.notes ?? ""
+        reminder.notes = notes.isEmpty ? line : notes + "\n" + line
+
+        // Rules first: a repeat can't exist without a due date.
+        for rule in reminder.recurrenceRules ?? [] { reminder.removeRecurrenceRule(rule) }
+        for alarm in reminder.alarms ?? [] { reminder.removeAlarm(alarm) }
+        reminder.dueDateComponents = nil
+        reminder.startDateComponents = nil
+        if let archive { reminder.calendar = archive }
+        try eventStore.save(reminder, commit: false)
+    }
+
+    /// "2026-12-20", or "2026-12-20 09:00" when a time was set.
+    nonisolated private static func text(for c: DateComponents) -> String {
+        let day = String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
+        guard let hour = c.hour else { return day }
+        return day + String(format: " %02d:%02d", hour, c.minute ?? 0)
+    }
+
+    nonisolated private static func unit(for frequency: EKRecurrenceFrequency) -> String {
+        switch frequency {
+        case .daily: "day"
+        case .weekly: "week"
+        case .monthly: "month"
+        case .yearly: "year"
+        @unknown default: "unknown"
+        }
+    }
+
+    /// "every 3 months" — always with the number, so a script can read it back.
+    nonisolated private static func text(for rule: EKRecurrenceRule) -> String {
+        let n = max(rule.interval, 1)
+        return "every \(n) \(unit(for: rule.frequency))\(n == 1 ? "" : "s")"
+    }
+}

@@ -37,6 +37,10 @@
 		B7D2E4A10000000000000001 /* ReminderNotifications.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7D2E4A10000000000000002 /* ReminderNotifications.swift */; };
 		6D06CADB5FA1C82ECB085996 /* SyncSpreadsheetIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4F33E6D21792778A256088A /* SyncSpreadsheetIntent.swift */; };
 		63C07CFAEF8AE97EB0D067AF /* SheetSyncView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C92B67E93AA73B531126D93D /* SheetSyncView.swift */; };
+		2173E16435A80F6693970594 /* Item.swift in Sources */ = {isa = PBXBuildFile; fileRef = FCB90D130BC566CE45A335DA /* Item.swift */; };
+		E7723789AF4BE2A1382DC740 /* ItemStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E63C53EC52169E0B61BB333 /* ItemStore.swift */; };
+		11CA4DC0D8883C8CCB742A9B /* HomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1E071C2DFE3B4CAE6019E6D0 /* HomeView.swift */; };
+		4470160123CB1EEDA7A16940 /* ItemEditView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E18752DFCB2D81C8E056FA24 /* ItemEditView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -72,6 +76,10 @@
 		B7D2E4A10000000000000002 /* ReminderNotifications.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReminderNotifications.swift; sourceTree = "<group>"; };
 		C4F33E6D21792778A256088A /* SyncSpreadsheetIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncSpreadsheetIntent.swift; sourceTree = "<group>"; };
 		C92B67E93AA73B531126D93D /* SheetSyncView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SheetSyncView.swift; sourceTree = "<group>"; };
+		FCB90D130BC566CE45A335DA /* Item.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Item.swift; sourceTree = "<group>"; };
+		4E63C53EC52169E0B61BB333 /* ItemStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ItemStore.swift; sourceTree = "<group>"; };
+		1E071C2DFE3B4CAE6019E6D0 /* HomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeView.swift; sourceTree = "<group>"; };
+		E18752DFCB2D81C8E056FA24 /* ItemEditView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ItemEditView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -102,6 +110,8 @@
 		AA1A54C4BB4B3459A2447528 /* Views */ = {
 			isa = PBXGroup;
 			children = (
+				E18752DFCB2D81C8E056FA24 /* ItemEditView.swift */,
+				1E071C2DFE3B4CAE6019E6D0 /* HomeView.swift */,
 				C92B67E93AA73B531126D93D /* SheetSyncView.swift */,
 				BE91092176A44C8B8A04C00A /* ContentView.swift */,
 				CF15496CA6E8C4E2C7DB2C8A /* PickDateView.swift */,
@@ -137,6 +147,7 @@
 		E3BE67F98BD714BE48EE0897 /* Services */ = {
 			isa = PBXGroup;
 			children = (
+				4E63C53EC52169E0B61BB333 /* ItemStore.swift */,
 				C4F33E6D21792778A256088A /* SyncSpreadsheetIntent.swift */,
 				7C017B6314030C581BFF9F5A /* SheetSync.swift */,
 				B7D2E4A10000000000000002 /* ReminderNotifications.swift */,
@@ -156,6 +167,7 @@
 		FE9A2B4AF857278425365981 /* Models */ = {
 			isa = PBXGroup;
 			children = (
+				FCB90D130BC566CE45A335DA /* Item.swift */,
 				83B2155BC4A7E0CB82E8084D /* ReminderCSV.swift */,
 				FCB025C4A86F26F593592B0E /* ReminderExport.swift */,
 				3F57FE7FE6144E66A5929895 /* ResolvedPlan.swift */,
@@ -241,6 +253,10 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				4470160123CB1EEDA7A16940 /* ItemEditView.swift in Sources */,
+				11CA4DC0D8883C8CCB742A9B /* HomeView.swift in Sources */,
+				E7723789AF4BE2A1382DC740 /* ItemStore.swift in Sources */,
+				2173E16435A80F6693970594 /* Item.swift in Sources */,
 				63C07CFAEF8AE97EB0D067AF /* SheetSyncView.swift in Sources */,
 				6D06CADB5FA1C82ECB085996 /* SyncSpreadsheetIntent.swift in Sources */,
 				32C067B9722DC9FEE9517FE0 /* SheetSync.swift in Sources */,
@@ -326,7 +342,9 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
+				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 1.0.2;
 				INFOPLIST_KEY_NSRemindersFullAccessUsageDescription = "DanRems needs access to your reminders to display and manage them.";
 				INFOPLIST_KEY_NSRemindersUsageDescription = "DanRems needs access to your reminders to display and manage them.";
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
@@ -410,7 +428,9 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
+				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 1.0.2;
 				INFOPLIST_KEY_NSRemindersFullAccessUsageDescription = "DanRems needs access to your reminders to display and manage them.";
 				INFOPLIST_KEY_NSRemindersUsageDescription = "DanRems needs access to your reminders to display and manage them.";
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
