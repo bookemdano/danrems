@@ -151,8 +151,13 @@ struct HomeView: View {
             }
         }
         .alert(asking?.title ?? "", isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } })) {
+            // Read by position only when the position exists: the alert can redraw after `answers` or the
+            // item's questions have shrunk.
             ForEach(answers.indices, id: \.self) { index in
-                TextField(asking?.questions[index] ?? "", text: $answers[index])
+                TextField(asking.flatMap { $0.questions.indices.contains(index) ? $0.questions[index] : nil } ?? "",
+                          text: Binding(
+                            get: { answers.indices.contains(index) ? answers[index] : "" },
+                            set: { if answers.indices.contains(index) { answers[index] = $0 } }))
             }
             Button("Done") {
                 if let asking {

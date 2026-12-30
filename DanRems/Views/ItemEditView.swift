@@ -9,6 +9,14 @@ struct ItemEditView: View {
     let isNew: Bool
 
     @State private var pointsText = ""
+    /// The questions being edited, each with its own id: rows bound by position can read a position
+    /// that is gone when a question is deleted while its field has focus.
+    @State private var questions: [QuestionLine] = []
+
+    private struct QuestionLine: Identifiable {
+        let id = UUID()
+        var text: String
+    }
     @State private var confirmingDelete = false
 
     private static let months = Calendar.current.shortMonthSymbols
@@ -87,11 +95,11 @@ struct ItemEditView: View {
                 RotationSection(turns: $item.rotation)
 
                 Section("Questions when done") {
-                    ForEach(item.questions.indices, id: \.self) { index in
-                        TextField("Question", text: $item.questions[index])
+                    ForEach($questions) { $question in
+                        TextField("Question", text: $question.text)
                     }
-                    .onDelete { item.questions.remove(atOffsets: $0) }
-                    Button("Add Question") { item.questions.append("") }
+                    .onDelete { questions.remove(atOffsets: $0) }
+                    Button("Add Question") { questions.append(QuestionLine(text: "")) }
                 }
 
                 if !isNew {
@@ -149,7 +157,10 @@ struct ItemEditView: View {
                     dismiss()
                 }
             }
-            .onAppear { pointsText = item.points.map(HomeView.number) ?? "" }
+            .onAppear {
+                pointsText = item.points.map(HomeView.number) ?? ""
+                questions = item.questions.map { QuestionLine(text: $0) }
+            }
         }
     }
 
@@ -190,7 +201,7 @@ struct ItemEditView: View {
     private func save() {
         item.title = item.title.trimmingCharacters(in: .whitespaces)
         item.points = Item.cleanPoints(Double(pointsText.replacing(",", with: ".")))
-        item.questions = item.questions.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        item.questions = questions.map { $0.text.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         // A season needs both ends.
         if item.seasonFrom == nil || item.seasonTo == nil {
             item.seasonFrom = nil
