@@ -469,7 +469,11 @@ final class ItemStore {
 enum ItemNotifications {
     private static let prefix = "danrems.must."
     static let hours = [9, 19]
+    /// The reschedule in progress. Each one clears what is booked and books its own plan; two running
+    /// at once could leave a nag from the older plan for something since done, so they run in turn.
+    @MainActor private static var running: Task<Void, Never>?
 
+    @MainActor
     static func reschedule(for items: [Item]) {
         let cal = Calendar.current
         // Plain values, built into requests inside the task: a request can't cross into it.
@@ -488,12 +492,17 @@ enum ItemNotifications {
             }
         }
         let booked = plans
-        Task {
+        let previous = running
+        running = Task {
+            // The older plan is out of date: stop it, and wait until it has, before clearing.
+            previous?.cancel()
+            await previous?.value
             let center = UNUserNotificationCenter.current()
             _ = try? await center.requestAuthorization(options: [.alert, .sound])
             let old = await center.pendingNotificationRequests().map(\.identifier).filter { $0.hasPrefix(prefix) }
             center.removePendingNotificationRequests(withIdentifiers: old)
             for plan in booked {
+                if Task.isCancelled { return }
                 let content = UNMutableNotificationContent()
                 content.title = plan.title
                 content.body = plan.body
