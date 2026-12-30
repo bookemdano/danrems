@@ -189,7 +189,7 @@ struct ItemEditView: View {
 
     private func save() {
         item.title = item.title.trimmingCharacters(in: .whitespaces)
-        item.points = Double(pointsText.replacing(",", with: "."))
+        item.points = Item.cleanPoints(Double(pointsText.replacing(",", with: ".")))
         item.questions = item.questions.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         // A season needs both ends.
         if item.seasonFrom == nil || item.seasonTo == nil {

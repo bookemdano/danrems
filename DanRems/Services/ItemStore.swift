@@ -124,6 +124,8 @@ final class ItemStore {
     // MARK: - Changing
 
     func save(_ item: Item) {
+        var item = item
+        item.points = Item.cleanPoints(item.points)
         if let index = items.firstIndex(where: { $0.id == item.id }) {
             guard items[index] != item else { return }
             items[index] = item

@@ -227,6 +227,14 @@ extension Item {
         }
     }
 
+    /// Points the server can store: its column is numeric(4,1), and one row it refuses fails the whole
+    /// push. "nan" and "inf" parse as numbers but can't be written as JSON at all, which would stop the
+    /// local file from saving.
+    static func cleanPoints(_ value: Double?) -> Double? {
+        guard let value, value.isFinite else { return nil }
+        return (min(max(value, 0), 999.9) * 10).rounded() / 10
+    }
+
     /// What a budget counts an item as when it has no size.
     var cost: Double { points ?? 1 }
 
