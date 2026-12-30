@@ -22,6 +22,10 @@ final class SheetSync {
     static let shared = SheetSync()
 
     nonisolated static let fileName = "DanRems Reminders.csv"
+    /// A picked folder is the shared data folder, which holds one folder per
+    /// app, so the sheet goes in its own `DanRems` folder rather than loose in
+    /// the root. Picking that folder itself writes straight into it.
+    nonisolated static let folderName = "DanRems"
 
     /// The picked folder's or file's name, for showing which one is in use.
     private(set) var locationName: String?
@@ -179,7 +183,10 @@ final class SheetSync {
                 if isFile {
                     try Self.write(data, to: location, scopedBy: location)
                 } else {
-                    try Self.write(data, to: location.appendingPathComponent(Self.fileName), scopedBy: location)
+                    let folder = location.lastPathComponent == Self.folderName
+                        ? location
+                        : location.appendingPathComponent(Self.folderName, isDirectory: true)
+                    try Self.write(data, to: folder.appendingPathComponent(Self.fileName), scopedBy: location)
                 }
             }.value
 
@@ -232,6 +239,9 @@ final class SheetSync {
     private nonisolated static func write(_ data: Data, to file: URL, scopedBy scope: URL) throws {
         let accessing = scope.startAccessingSecurityScopedResource()
         defer { if accessing { scope.stopAccessingSecurityScopedResource() } }
+
+        try FileManager.default.createDirectory(
+            at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
 
         let coordinator = NSFileCoordinator()
         var coordinationError: NSError?

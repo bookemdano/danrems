@@ -15,6 +15,33 @@ struct SheetSyncView: View {
     @State private var newFile: CSVFile?
     @State private var isSyncing = false
     @State private var pickError: String?
+    @State private var backedUp = false
+    @State private var confirmingArchive = false
+    @State private var archiveStatus: String?
+
+    private func backUp() {
+        Task {
+            do {
+                let result = try await service.backupAll()
+                backedUp = true
+                archiveStatus = "Backed up \(result.count) reminders to \(result.url.lastPathComponent)"
+            } catch {
+                archiveStatus = "Backup failed: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func archiveAll() {
+        Task {
+            do {
+                let result = try await service.archiveAllOpen()
+                archiveStatus = "Archived \(result.archived) reminders"
+                    + (result.failures.isEmpty ? "" : "\n\(result.failures.count) with problems:\n" + result.failures.prefix(5).joined(separator: "\n"))
+            } catch {
+                archiveStatus = "Archive failed, nothing changed: \(error.localizedDescription)"
+            }
+        }
+    }
 
     var body: some View {
         Form {
@@ -31,7 +58,32 @@ struct SheetSyncView: View {
                 Button("Use Existing File…") { pick(.commaSeparatedText) }
                 Button("Choose Folder…") { pick(.folder) }
             } footer: {
-                Text("Every reminder with a due date — open or completed — is kept in a CSV that opens in Excel. Create it in OneDrive on one device, then use that same file on the other; both keep it up to date. On iPhone, OneDrive only lets you pick files, not folders.")
+                Text("Every reminder with a due date — open or completed — is kept in a CSV that opens in Excel. Create it in OneDrive on one device, then use that same file on the other; both keep it up to date. A chosen folder gets a DanRems folder inside it for the file. On iPhone, OneDrive only lets you pick files, not folders, so save it in OneDrive's data/DanRems folder.")
+            }
+
+            Section {
+                Button("Back Up All Reminders") { backUp() }
+                Button("Archive All Dated Reminders…", role: .destructive) { confirmingArchive = true }
+                    .disabled(!backedUp)
+                if let archiveStatus {
+                    Text(archiveStatus)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("Leave Apple Reminders")
+            } footer: {
+                Text("Archiving takes each open reminder that has a date (lists without dates, like shopping, are left alone), writes its date and repeat into its notes, removes them, and moves it to the “\(ReminderService.archiveListName)” list. It changes every device, and DanRems will show nothing as due afterwards. Back up first; try one reminder from its own page before doing them all.")
+            }
+            .confirmationDialog(
+                "Archive every open reminder with a date?",
+                isPresented: $confirmingArchive,
+                titleVisibility: .visible
+            ) {
+                Button("Archive All", role: .destructive) { archiveAll() }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Dates and repeats are stripped on every device. The backup file is the way back.")
             }
 
             if sync.isConfigured {

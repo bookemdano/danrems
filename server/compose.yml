@@ -1,0 +1,22 @@
+# DanRems server on Lexapro (since 2026-12-23; source ~/repos/danrems/server on the Mac).
+# A self-contained linux-x64 publish in ./app (no image build). Deploy from the Mac: server/deploy.sh
+# Reached as https://home.webuyhairandteeth.com/danrems/ through the PC's HomeProxy (Tailscale only).
+services:
+  danrems:
+    image: mcr.microsoft.com/dotnet/runtime-deps:10.0
+    container_name: danrems
+    user: "1000:1000"
+    working_dir: /app
+    command: ["/app/DanRemsServer"]
+    # Schema danrems in cc_log on the home Postgres; host.docker.internal is this host.
+    env_file: /home/dano/.config/danosecrets/danrems.env
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    environment:
+      DANREMS_PORT: "5076"
+      TZ: America/New_York
+      DOTNET_gcServer: "0"
+    volumes:
+      - ./app:/app:ro
+    ports:
+      - "100.92.253.126:5076:5076"
+    restart: unless-stopped

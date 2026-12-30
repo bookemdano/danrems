@@ -323,6 +323,21 @@ struct ReminderDetailView: View {
                     }
                 }
 
+                if item?.isCompleted == false {
+                    // Leaving Apple Reminders: try the archive on one reminder
+                    // before running it on all of them from Spreadsheet Sync.
+                    Button {
+                        do {
+                            try service.archive(identifier: reminderID)
+                            dismiss()
+                        } catch {
+                            errorMessage = error.localizedDescription
+                        }
+                    } label: {
+                        Label("Archive (Strip Date and Repeat)", systemImage: "archivebox")
+                    }
+                }
+
                 Button(role: .destructive) {
                     showDeleteConfirmation = true
                 } label: {
