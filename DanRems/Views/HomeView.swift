@@ -151,8 +151,13 @@ struct HomeView: View {
             }
         }
         .alert(asking?.title ?? "", isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } })) {
+            // Read by position only when the position exists: the alert can redraw after `answers` or the
+            // item's questions have shrunk.
             ForEach(answers.indices, id: \.self) { index in
-                TextField(asking?.questions[index] ?? "", text: $answers[index])
+                TextField(asking.flatMap { $0.questions.indices.contains(index) ? $0.questions[index] : nil } ?? "",
+                          text: Binding(
+                            get: { answers.indices.contains(index) ? answers[index] : "" },
+                            set: { if answers.indices.contains(index) { answers[index] = $0 } }))
             }
             Button("Done") {
                 if let asking {
@@ -171,11 +176,14 @@ struct HomeView: View {
 
     private var statusLine: String {
         var parts: [String] = []
-        if let last = store.lastSync {
-            parts.append("Synced \(last.formatted(date: .omitted, time: .shortened))")
-        } else if let error = store.syncError {
+        // A failure shows even after an earlier sync worked: "Synced 9:02" alone hid a device that had stopped syncing.
+        if let error = store.syncError {
             parts.append("Not synced: \(error)")
+            if let last = store.lastSync { parts.append("last synced \(last.formatted(date: .omitted, time: .shortened))") }
+        } else if let last = store.lastSync {
+            parts.append("Synced \(last.formatted(date: .omitted, time: .shortened))")
         }
+        if store.unreadRows > 0 { parts.append("\(store.unreadRows) rows need a newer DanRems") }
         if store.unsentCount > 0 { parts.append("\(store.unsentCount) changes waiting to send") }
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
         parts.append("v\(version)")
