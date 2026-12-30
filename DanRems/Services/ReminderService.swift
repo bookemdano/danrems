@@ -872,21 +872,40 @@ extension ReminderService {
                 continuation.resume(returning: UncheckedSendableReminders(reminders: reminders ?? []))
             }
         }
-        let archive = try archiveCalendar()
+        var archive = try archiveCalendar()
         var archived = 0
         var failures: [String] = []
         // Only dated ones: undated reminders are shopping lists and the
         // like (Walmart, Hardware Store, Dad's List), which stay in Apple
         // Reminders and have nothing to strip.
-        for reminder in wrapped.reminders
-        where reminder.dueDateComponents != nil && reminder.calendar?.calendarIdentifier != archive.calendarIdentifier {
-            let name = "\(reminder.calendar?.title ?? "?") / \(reminder.title ?? "?")"
+        // Chosen and named up front: after a `reset()` the objects fetched
+        // above can't be trusted, so nothing below reads them again.
+        let archiveID = archive.calendarIdentifier
+        let chosen = wrapped.reminders
+            .filter { $0.dueDateComponents != nil && $0.calendar?.calendarIdentifier != archiveID }
+            .map { (reminder: $0, id: $0.calendarItemIdentifier, name: "\($0.calendar?.title ?? "?") / \($0.title ?? "?")") }
+        // Set by the first failure. From then on each reminder and the
+        // archive list are looked up afresh: carrying on with the objects
+        // from before the reset could send every later one down the
+        // "stripped but left in its list" path.
+        var wasReset = false
+        for (fetched, id, name) in chosen {
+            var reminder = fetched
+            if wasReset {
+                guard let fresh = eventStore.calendarItem(withIdentifier: id) as? EKReminder else {
+                    failures.append("\(name): not found after an earlier failure")
+                    continue
+                }
+                reminder = fresh
+                archive = eventStore.calendar(withIdentifier: archiveID) ?? archive
+            }
             do {
                 try strip(reminder, into: archive)
                 try eventStore.commit()
                 archived += 1
             } catch let moveError {
                 eventStore.reset()
+                wasReset = true
                 guard let again = eventStore.calendarItem(withIdentifier: reminder.calendarItemIdentifier) as? EKReminder else {
                     failures.append("\(name): \(moveError.localizedDescription)")
                     continue
