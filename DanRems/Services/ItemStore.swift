@@ -464,7 +464,8 @@ final class ItemStore {
 }
 
 /// Nudges for what can't slide: each morning and evening for a week ahead,
-/// naming the must-dos that will be due by then. Booked ahead because the app
+/// naming the must-dos that will be due by then, plus an alert at the time of
+/// any item that has one. Booked ahead because the app
 /// isn't running when they fire, and rebuilt on every change.
 enum ItemNotifications {
     private static let prefix = "danrems.must."
@@ -490,6 +491,33 @@ enum ItemNotifications {
                     body: titles.prefix(6).joined(separator: ", ") + (titles.count > 6 ? ", and more" : ""),
                     when: cal.dateComponents([.year, .month, .day, .hour, .minute], from: at)))
             }
+        }
+        // An item with a time of day also alerts at that time, not only in the 9:00 and 19:00 round-ups.
+        // The soonest 40: iOS keeps at most 64 booked notifications per app.
+        let timed = items.compactMap { item -> (item: Item, at: Date)? in
+            guard item.isLive, let day = item.dueDay, let time = item.dueTime, !item.isAsleep(on: day) else { return nil }
+            let parts = time.split(separator: ":").compactMap { Int($0) }
+            guard parts.count >= 2, let at = cal.date(bySettingHour: parts[0], minute: parts[1], second: 0, of: day),
+                  at > .now else { return nil }
+            return (item, at)
+        }
+        for (item, at) in timed.sorted(by: { $0.at < $1.at }).prefix(40) {
+            plans.append((
+                id: "\(prefix)at.\(item.id)",
+                title: item.title,
+                body: "Due now",
+                when: cal.dateComponents([.year, .month, .day, .hour, .minute], from: at)))
+        }
+        // Everything above is booked only while the app runs and reaches a week ahead. If the app
+        // isn't opened for a week this one fires, instead of the reminders going quiet. Opening the
+        // app books it afresh, so it never fires on a device in use.
+        if let day = cal.date(byAdding: .day, value: 7, to: Stamp.today),
+           let at = cal.date(bySettingHour: hours[0], minute: 0, second: 0, of: day) {
+            plans.append((
+                id: "\(prefix)stale",
+                title: "DanRems",
+                body: "Reminders on this device are a week old. Open DanRems to bring them up to date.",
+                when: cal.dateComponents([.year, .month, .day, .hour, .minute], from: at)))
         }
         let booked = plans
         let previous = running
