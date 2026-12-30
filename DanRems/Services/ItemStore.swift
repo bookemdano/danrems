@@ -7,7 +7,9 @@ import UserNotifications
 ///
 /// The server is reachable only at home or over Tailscale, so the app never
 /// waits on it: every change is made locally, marked dirty, and sent when a
-/// sync gets through. The server replaces whole rows and the last write wins.
+/// sync gets through. The server replaces whole rows and the last write wins,
+/// so a sync pulls first and lays this device's unsent changes over what it
+/// pulled, field by field, before pushing.
 @MainActor
 @Observable
 final class ItemStore {
@@ -40,6 +42,9 @@ final class ItemStore {
         var dirtyCompletions: Set<String> = []
         var swapped: Set<String> = []
         var swappedDay: String = ""
+        /// Optional: a file from an older build has no such key, and a missing key that isn't optional
+        /// fails the whole decode, which would empty the store.
+        var bases: [String: Item]?
     }
 
     private struct SyncReply: Decodable {
@@ -57,6 +62,8 @@ final class ItemStore {
     private var since: String?
     private var dirtyItems: Set<String> = []
     private var dirtyCompletions: Set<String> = []
+    /// Each unsent item as the server last had it, so a pull can tell which fields were changed here.
+    private var bases: [String: Item] = [:]
     /// Chores swapped out of today's list, and the day that was.
     private var swapped: Set<String> = []
     private var swappedDay = ""
@@ -78,6 +85,7 @@ final class ItemStore {
             since = saved.since
             dirtyItems = saved.dirtyItems
             dirtyCompletions = saved.dirtyCompletions
+            bases = saved.bases ?? [:]
             swapped = saved.swapped
             swappedDay = saved.swappedDay
         }
@@ -130,6 +138,7 @@ final class ItemStore {
         item.points = Item.cleanPoints(item.points)
         if let index = items.firstIndex(where: { $0.id == item.id }) {
             guard items[index] != item else { return }
+            keepBase(items[index])
             items[index] = item
         } else {
             items.append(item)
@@ -141,6 +150,7 @@ final class ItemStore {
     func complete(_ id: String, answers: String? = nil) {
         guard let index = items.firstIndex(where: { $0.id == id }) else { return }
         let before = items[index]
+        keepBase(before)
         var done = items[index].complete()
         done.answers = answers
         completions.append(done)
@@ -194,6 +204,11 @@ final class ItemStore {
         persist()
     }
 
+    /// Call before changing a row: remembers it as the server has it, unless it already has unsent changes.
+    private func keepBase(_ item: Item) {
+        if !dirtyItems.contains(item.id) { bases[item.id] = item }
+    }
+
     private func changed() {
         persist()
         ItemNotifications.reschedule(for: items)
@@ -202,7 +217,7 @@ final class ItemStore {
 
     private func persist() {
         let saved = Saved(items: items, completions: completions, since: since, dirtyItems: dirtyItems,
-                          dirtyCompletions: dirtyCompletions, swapped: swapped, swappedDay: swappedDay)
+                          dirtyCompletions: dirtyCompletions, swapped: swapped, swappedDay: swappedDay, bases: bases)
         if let data = try? JSONEncoder().encode(saved) {
             try? data.write(to: file, options: .atomic)
         }
@@ -210,7 +225,7 @@ final class ItemStore {
 
     // MARK: - Sync
 
-    /// Sends what changed here, then pulls what changed there.
+    /// Pulls what changed there, then sends what changed here.
     func sync() async {
         // A change made mid-sync used to wait for the next change or app open: it is picked up by
         // another pass instead.
@@ -229,35 +244,18 @@ final class ItemStore {
         syncAgain = false
     }
 
-    /// One push and pull. False when it failed.
+    /// One pull and push. False when it failed.
+    ///
+    /// The pull comes first. The server replaces a row with whatever is pushed, so pushing a row that
+    /// was changed here on an old copy undid what another device had done to it since (an item done on
+    /// the phone came back as due). Pulling first lets `mergeItems` put this device's changes on top of
+    /// the newer row. It also means a push the server refuses no longer stops this device receiving.
+    /// What is left: another device pushing between this pull and this push, which only a check on
+    /// the server can close.
     private func syncOnce() async -> Bool {
         do {
-            let sendItems = items.filter { dirtyItems.contains($0.id) }
-            let sendCompletions = completions.filter { dirtyCompletions.contains($0.id) }
-            if !sendItems.isEmpty || !sendCompletions.isEmpty {
-                let encoder = JSONEncoder()
-                encoder.keyEncodingStrategy = .convertToSnakeCase
-                var request = URLRequest(url: URL(string: Self.server + "/api/push")!)
-                request.httpMethod = "POST"
-                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                request.httpBody = try encoder.encode(Push(items: sendItems, completions: sendCompletions))
-                _ = try await Self.fetch(request)
-                // Only what went as sent is clean: a row changed again while this was in flight stays dirty.
-                for sent in sendItems where item(sent.id) == sent { dirtyItems.remove(sent.id) }
-                for sent in sendCompletions where completions.first(where: { $0.id == sent.id }) == sent {
-                    dirtyCompletions.remove(sent.id)
-                }
-            }
-
-            // "+" in a time zone offset would arrive as a space unless everything is escaped.
-            let query = since?.addingPercentEncoding(withAllowedCharacters: .alphanumerics).map { "?since=\($0)" } ?? ""
-            let data = try await Self.fetch(URLRequest(url: URL(string: Self.server + "/api/sync" + query)!))
-            let decoder = JSONDecoder()
-            decoder.keyDecodingStrategy = .convertFromSnakeCase
-            let reply = try decoder.decode(SyncReply.self, from: data)
-            merge(reply.items, into: &items, skipping: dirtyItems)
-            merge(reply.completions, into: &completions, skipping: dirtyCompletions)
-            since = Self.cursor(from: reply.now)
+            try await pull()
+            try await push()
             lastSync = .now
             syncError = nil
             persist()
@@ -266,7 +264,75 @@ final class ItemStore {
         } catch {
             syncError = error.localizedDescription
             persist()
+            // The pull may have landed before the push failed.
+            ItemNotifications.reschedule(for: items)
             return false
+        }
+    }
+
+    private func pull() async throws {
+        // "+" in a time zone offset would arrive as a space unless everything is escaped.
+        let query = since?.addingPercentEncoding(withAllowedCharacters: .alphanumerics).map { "?since=\($0)" } ?? ""
+        let data = try await Self.fetch(URLRequest(url: URL(string: Self.server + "/api/sync" + query)!))
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let reply = try decoder.decode(SyncReply.self, from: data)
+        mergeItems(reply.items)
+        merge(reply.completions, into: &completions, skipping: dirtyCompletions)
+        since = Self.cursor(from: reply.now)
+    }
+
+    private func push() async throws {
+        let sendItems = items.filter { dirtyItems.contains($0.id) }
+        let sendCompletions = completions.filter { dirtyCompletions.contains($0.id) }
+        guard !sendItems.isEmpty || !sendCompletions.isEmpty else { return }
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        var request = URLRequest(url: URL(string: Self.server + "/api/push")!)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try encoder.encode(Push(items: sendItems, completions: sendCompletions))
+        _ = try await Self.fetch(request)
+        // Only what went as sent is clean: a row changed again while this was in flight stays dirty,
+        // and what was sent is now what the server has.
+        for sent in sendItems {
+            if item(sent.id) == sent {
+                dirtyItems.remove(sent.id)
+                bases[sent.id] = nil
+            } else {
+                bases[sent.id] = sent
+            }
+        }
+        for sent in sendCompletions where completions.first(where: { $0.id == sent.id }) == sent {
+            dirtyCompletions.remove(sent.id)
+        }
+    }
+
+    /// Pulled items replace the local copies, except one with unsent changes: its changed fields are
+    /// kept on top of the pulled row. Completions don't need this: they are only added or tombstoned.
+    private func mergeItems(_ rows: [Item]) {
+        guard !rows.isEmpty else { return }
+        var index = Dictionary(items.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+        for row in rows {
+            guard let at = index[row.id] else {
+                index[row.id] = items.count
+                items.append(row)
+                continue
+            }
+            guard dirtyItems.contains(row.id) else {
+                items[at] = row
+                continue
+            }
+            // Unsent, with no record of what it started from (made dirty by an older build): the local
+            // copy is kept whole, as it always was.
+            guard let base = bases[row.id] else { continue }
+            items[at] = Item.merging(items[at], base: base, onto: row)
+            if items[at] == row {
+                dirtyItems.remove(row.id)
+                bases[row.id] = nil
+            } else {
+                bases[row.id] = row
+            }
         }
     }
 
